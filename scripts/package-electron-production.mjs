@@ -140,6 +140,8 @@ try {
     appVersion: RESOURCE_VERSION,
     buildVersion: RESOURCE_VERSION,
     electronVersion: electronPackage.version,
+    // Verify the cached archive without fetching a second checksum list.
+    download: { checksums: requireFromApp('electron/checksums.json') },
     out: outputRoot,
     tmpdir: packagerTempRoot,
     overwrite: false,
