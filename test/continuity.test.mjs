@@ -178,7 +178,7 @@ test('negative coordinates survive scaling, removed monitors restore the whole w
 test('lost acknowledgement is checked by the original sender without sending again', async () => {
   const submitted = [];
   const interrupted = [];
-  const completion = Promise.withResolvers();
+  let completion = Promise.withResolvers();
   let stored = { version: 1, draft: '', submission: null };
   const snapshot = () => ({
     ...scope,
@@ -215,17 +215,27 @@ test('lost acknowledgement is checked by the original sender without sending aga
     },
   };
   let state;
-  const chat = new Conversation(
-    client,
-    scope,
-    () => true,
-    (view) => (state = view),
-  );
+  const openView = () =>
+    new Conversation(
+      client,
+      scope,
+      () => true,
+      (view) => (state = view),
+    );
+  let chat = openView();
   await chat.open();
   await new Promise((resolve) => setImmediate(resolve));
   chat.edit('hello');
   await assert.rejects(chat.send(), /核对/);
   assert.equal(state.pending.requestId, submitted[0].requestId);
+  chat.close();
+  await new Promise((resolve) => setImmediate(resolve));
+  completion = Promise.withResolvers();
+  chat = openView();
+  await chat.open();
+  await chat.refresh();
+  assert.equal(state.pending.requestId, submitted[0].requestId);
+  assert.equal(submitted.length, 1);
   await chat.reconcile(false);
   assert.equal(submitted.length, 1);
   assert.equal(stored.submission, null);
