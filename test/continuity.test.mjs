@@ -1,0 +1,236 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { VoiceInput } from '../src/capture.ts';
+import { observeAppearance } from '../src/appearance.ts';
+import { material, SpeechOrder } from '../src/display.ts';
+import { companionBounds } from '../src-electron/placement.ts';
+import { Conversation } from '../src/conversation.ts';
+import { VoiceOutput } from '../src/audio.ts';
+
+const scope = { agentHandle: 'agent-a', conversationAnchorId: 'a' };
+const active = {
+  ...scope,
+  displayId: 'first',
+  revision: '2',
+  state: 'active',
+  voiceId: 'v1',
+  autoplay: true,
+  canPlay: true,
+  quiet: false,
+};
+
+test('stop during the transcription return prevents a new message', async () => {
+  const pending = Promise.withResolvers();
+  let count = 0,
+    submitted = false;
+  const port = {
+    record: async () =>
+      count++
+        ? { status: 'recorded', bytes: new Uint8Array([1]), mimeType: 'audio/webm' }
+        : { status: 'recording' },
+    cancel: async () => {},
+  };
+  const capture = new VoiceInput(
+    port,
+    {
+      transcribeVoice: async (input, options) => {
+        assert.equal(input.agentHandle, scope.agentHandle);
+        pending.resolve(options.signal);
+        return { text: 'never send' };
+      },
+    },
+    scope,
+    () => {},
+  );
+  await capture.start();
+  const result = capture.finish(async () => {
+    submitted = true;
+  });
+  const signal = await pending.promise;
+  await capture.cancel();
+  await result;
+  assert.equal(signal.aborted, true);
+  assert.equal(submitted, false);
+});
+
+test('snapshot high water and sequence gaps do not replay listening', async () => {
+  const invocations = [];
+  const controller = new AbortController();
+  const actor = {
+    play: () => invocations.push('played'),
+    setPosture: () => {},
+    setEmotion: (name) => invocations.push(name),
+  };
+  const client = {
+    snapshot: async () => ({ sequence: '8', emotion: { name: 'happy' }, activity: { name: 'listening' } }),
+    subscribe: async ({ afterSequence }) => {
+      assert.equal(afterSequence, '8');
+      return {
+        async *[Symbol.asyncIterator]() {
+          for (const sequence of ['8', '12', '9', '12'])
+            yield { sequence, kind: 'activity', payload: { name: 'listening' } };
+          controller.abort();
+        },
+        cancel: async () => {},
+      };
+    },
+  };
+  await observeAppearance(client, scope, actor, controller.signal, () => {});
+  assert.deepEqual(invocations, ['happy', 'played']);
+});
+
+test('stop overlap, late returns and silent observations cannot revive audio', async () => {
+  const order = new SpeechOrder();
+  assert.equal(order.observe(active, false).play, false);
+  assert.equal(order.observe(active, true).play, false);
+  assert.equal(order.observe({ ...active, voiceId: 'v2', quiet: true }, true).play, false);
+  assert.equal(order.observe({ ...active, voiceId: 'v2' }, true).play, false);
+  assert.equal(order.observe({ ...active, voiceId: 'v3' }, true).play, true);
+  assert.equal(order.observe(active, true).play, false);
+  const old = Promise.withResolvers();
+  const played = [];
+  globalThis.AudioContext = class {
+    state = 'running';
+    createAnalyser() {
+      return { connect() {} };
+    }
+    async decodeAudioData(buffer) {
+      return new Uint8Array(buffer)[0];
+    }
+    createBufferSource() {
+      return {
+        connect() {},
+        start() {
+          played.push(this.buffer);
+        },
+        stop() {},
+        disconnect() {},
+      };
+    }
+  };
+  try {
+    const player = new VoiceOutput(() => {});
+    const first = player.play(
+      false,
+      () => old.promise,
+      async () => true,
+    );
+    await player.play(
+      false,
+      async () => Uint8Array.of(10),
+      async () => true,
+    );
+    old.resolve(Uint8Array.of(9));
+    await first;
+    const confirm = Promise.withResolvers();
+    const late = player.play(
+      false,
+      async () => Uint8Array.of(11),
+      () => confirm.promise,
+    );
+    await Promise.resolve();
+    player.stop();
+    confirm.resolve(true);
+    await late;
+    assert.deepEqual(played, [10]);
+  } finally {
+    delete globalThis.AudioContext;
+  }
+});
+
+test('works cannot be assembled across revisions or reissued after revocation', async () => {
+  const signal = new AbortController();
+  const client = {
+    receive: async ({ offset }) => ({
+      ...active,
+      revision: offset ? '3' : '2',
+      data: Uint8Array.of(1),
+      total: 2,
+    }),
+  };
+  await assert.rejects(material(client, active, 'body', signal.signal), /更换/);
+  await assert.rejects(
+    material(
+      { receive: async () => ({ ...active, data: new Uint8Array(0), total: 2 }) },
+      active,
+      'body',
+      signal.signal,
+    ),
+    /完整/,
+  );
+  const read = material(client, active, 'voice', signal.signal);
+  signal.abort();
+  await assert.rejects(read, { name: 'AbortError' });
+});
+
+test('negative coordinates survive scaling, removed monitors restore the whole window', () => {
+  const left = { x: -1800, y: 0, width: 1800, height: 1080 };
+  const old = { x: -990, y: 85, width: 410, height: 680 };
+  assert.equal(companionBounds(old, left, 1.3).x, -1051);
+  assert.deepEqual(companionBounds(old, { x: 0, y: 25, width: 1024, height: 600 }, 1), {
+    x: 0,
+    y: 25,
+    width: 410,
+    height: 600,
+  });
+});
+
+test('lost acknowledgement is checked by the original sender without sending again', async () => {
+  const submitted = [];
+  const interrupted = [];
+  const completion = Promise.withResolvers();
+  let stored = { version: 1, draft: '', submission: null };
+  const snapshot = () => ({
+    ...scope,
+    throughSequence: '2',
+    turns: submitted.map((row) => ({ turnId: 'first', requestId: row.requestId })),
+    state: { textTurnId: 'second' },
+    messages: [],
+    voices: [],
+    actions: [],
+  });
+  const client = {
+    agents: { listReferences: async () => [{ ...scope, agentBinding: 'agent_binding_' + 'A'.repeat(43) }] },
+    storage: {
+      readJson: async () => ({ value: stored }),
+      writeJson: async (_, value) => {
+        stored = value;
+        return { value };
+      },
+    },
+    conversation: {
+      open: async () => scope,
+      snapshot: async () => snapshot(),
+      subscribe: async () => ({
+        async *[Symbol.asyncIterator]() {
+          await completion.promise;
+        },
+        cancel: async () => completion.resolve(),
+      }),
+      send: async (input) => {
+        submitted.push(input);
+        throw new Error('Lost response');
+      },
+      interruptTurn: async (input) => interrupted.push(input),
+    },
+  };
+  let state;
+  const chat = new Conversation(
+    client,
+    scope,
+    () => true,
+    (view) => (state = view),
+  );
+  await chat.open();
+  await new Promise((resolve) => setImmediate(resolve));
+  chat.edit('hello');
+  await assert.rejects(chat.send(), /核对/);
+  assert.equal(state.pending.requestId, submitted[0].requestId);
+  await chat.reconcile(false);
+  assert.equal(submitted.length, 1);
+  assert.equal(stored.submission, null);
+  await assert.rejects(chat.interrupt('first'), /已结束/);
+  await chat.interrupt('second');
+  assert.deepEqual(interrupted, [{ ...scope, expectedTurnId: 'second' }]);
+  chat.close();
+});

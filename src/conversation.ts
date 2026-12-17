@@ -1,0 +1,174 @@
+import {
+  createAgentComposerPersistence,
+  observeLocalAppConversation,
+  reconcileAgentSubmission,
+  type AgentPendingSubmission,
+  type CanonicalConversationProjection,
+  type LocalAppConversationScope,
+} from '@nimiplatform/kit/features/chat/headless';
+import type { NimiAppRuntimeClient } from '@nimiplatform/sdk/app';
+
+export interface Chat {
+  projection?: CanonicalConversationProjection;
+  text: string;
+  pending: AgentPendingSubmission | null;
+  status: 'loading' | 'ready' | 'error';
+  saving: boolean;
+  unsaved: boolean;
+  sending: boolean;
+}
+export function newChat(): Chat {
+  return { text: '', status: 'loading', saving: false, sending: false, unsaved: false, pending: null };
+}
+
+export class Conversation {
+  #draft = { current: '', revision: 0 };
+  #change = () => {};
+  #persistence?: ReturnType<typeof createAgentComposerPersistence>;
+  #observation?: ReturnType<typeof observeLocalAppConversation>;
+  #client: NimiAppRuntimeClient;
+  #scope: LocalAppConversationScope;
+  #visible: () => boolean;
+  #notify: (chat: Chat) => void;
+  #closed = false;
+  #state = newChat();
+
+  constructor(
+    client: NimiAppRuntimeClient,
+    scope: LocalAppConversationScope,
+    visible: () => boolean,
+    notify: (chat: Chat) => void,
+  ) {
+    this.#client = client;
+    this.#scope = scope;
+    this.#visible = visible;
+    this.#notify = notify;
+  }
+
+  #patch(value: Partial<Chat>) {
+    if (this.#closed) return;
+    this.#state = { ...this.#state, ...value };
+    this.#notify(this.#state);
+  }
+
+  async open() {
+    const client = this.#client;
+    const { agentHandle } = this.#scope;
+    const opened = await client.conversation.open({ agentHandle });
+    if (this.#closed) return;
+    if (opened.conversationAnchorId !== this.#scope.conversationAnchorId)
+      throw new Error('会话已更换，请从 Home 重新打开伙伴');
+    this.#observation = observeLocalAppConversation({
+      conversation: client.conversation,
+      scope: this.#scope,
+      onProjection: (projection) => this.#patch({ projection }),
+      onStatus: (status) =>
+        this.#patch(status === 'error' ? { status, projection: undefined } : { status }),
+    });
+    // Resolve only the private draft key for the already validated receiver.
+    const selected = (await client.agents.listReferences()).find(
+      (item) => item.agentHandle === agentHandle,
+    );
+    if (this.#closed) return;
+    if (!selected) throw new Error('无法打开这位伙伴在本应用的草稿');
+    this.#persistence = createAgentComposerPersistence({
+      agentBinding: selected.agentBinding,
+      draft: this.#draft,
+      storage: client.storage,
+      isCurrent: () => !this.#closed,
+      subscribe: (notify) => {
+        this.#change = notify;
+        return () => {
+          this.#change = () => {};
+        };
+      },
+      onRestored: () => this.#patch({ text: this.#draft.current }),
+      onState: (status) => this.#patch({ saving: status === 'saving', unsaved: status === 'unsaved' }),
+      onSubmission: (pending) => this.#patch({ pending }),
+    });
+    await this.#persistence.ready;
+  }
+
+  edit(text: string) {
+    this.#draft.current = text;
+    this.#draft.revision++;
+    this.#patch({ text });
+    this.#change();
+  }
+
+  async refresh() {
+    await this.#persistence?.retry();
+    await this.#observation?.refresh();
+  }
+
+  async send(text = this.#state.text, signal?: AbortSignal) {
+    const value = text.trim();
+    if (!value || !this.#visible() || this.#closed || signal?.aborted || this.#state.sending) return;
+    const store = this.#persistence;
+    if (!store || this.#state.status !== 'ready') throw new Error('对话尚未准备好，请稍后再试');
+    if (this.#state.pending) throw new Error('请先核对上一条消息');
+    this.#patch({ sending: true });
+    const revision = this.#draft.revision;
+    const pending = {
+      requestId: crypto.randomUUID(),
+      conversationAnchorId: this.#scope.conversationAnchorId,
+      text: value,
+      artifactIds: [],
+    };
+    try {
+      await store.prepare(pending, { textRevision: signal ? -1 : revision });
+      if (signal?.aborted || !this.#visible() || this.#closed) {
+        await store.acknowledge(pending.requestId);
+        return;
+      }
+      if (!signal && revision === this.#draft.revision) this.edit('');
+      try {
+        await this.#client.conversation.send({
+          ...this.#scope,
+          requestId: pending.requestId,
+          parts: [{ kind: 'text', text: value }],
+        });
+      } catch {
+        throw new Error('尚未确认发送结果。请核对回执，避免重复发送');
+      }
+      await store.acknowledge(pending.requestId);
+    } finally {
+      this.#patch({ sending: false });
+    }
+  }
+
+  async reconcile(sendIfMissing: boolean) {
+    const { pending } = this.#state;
+    if (this.#closed || !this.#visible() || !pending || this.#state.sending) return;
+    if (pending.conversationAnchorId !== this.#scope.conversationAnchorId)
+      throw new Error('原提交属于另一会话，不能在此处继续');
+    this.#patch({ sending: true });
+    try {
+      const confirmed = await reconcileAgentSubmission({
+        conversation: this.#client.conversation,
+        agentHandle: this.#scope.agentHandle,
+        submission: pending,
+        sendIfMissing,
+        isCurrent: () => !this.#closed && this.#visible(),
+      });
+      if (!confirmed) throw new Error('最近的记录里没有找到该消息，仍无法确认是否已接收');
+      await this.#persistence?.acknowledge(pending.requestId);
+      await this.#observation?.refresh();
+    } finally {
+      this.#patch({ sending: false });
+    }
+  }
+
+  async interrupt(turn: string) {
+    if (!turn || turn !== this.#state.projection?.state.textTurnId || this.#closed || !this.#visible()) {
+      throw new Error('原回复已结束');
+    }
+    await this.#client.conversation.interruptTurn({ ...this.#scope, expectedTurnId: turn });
+  }
+
+  close() {
+    this.#closed = true;
+    this.#observation?.close();
+    this.#persistence?.close();
+  }
+}

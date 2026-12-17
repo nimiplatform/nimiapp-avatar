@@ -1,0 +1,15 @@
+# Nimi Avatar
+
+Select a partner in Nimi Home or Zhiyu and choose Nimi Avatar for the desktop. Review which character files will be shared before confirming. This window shows one AI partner at a time.
+
+Drag the character to move it. Click it to play a listening motion when available. In the menu, adjust size, keep the window above others, mute this window or ask the partner to stay quiet across display apps. Hiding stops capture and playback. Reopen from Home to recall the selected partner.
+
+Type a message or choose Record, then finish to transcribe and send. Cancel discards unfinished input. Voice calls need microphone permission and a configured service. Speech, transcription and AI replies can use cloud services and incur charges. An explicit read-aloud request applies only to this window. Check an uncertain send before trying to continue it.
+
+## Your files and privacy
+
+Nimi Runtime stores partner conversations and the selected work. Unsent text and pending message receipts stay in this app's Nimi-managed storage. The app reads model and audio bytes for the selected display. Revoking access stops future reads. A recipient can already have received those bytes.
+
+Local preview opens one VRM body, optionally with its matching LINEAR listening VRMA, or a layered GLB with a Listening motion. Preview does not change a partner's saved work. Live2D is not included. Window controls are currently in Chinese.
+
+If no partner appears, check the connection in Nimi Center and reselect the app from Home. Check microphone permissions in system settings. For help, see [Nimi Avatar issues](https://github.com/nimiplatform/nimiapp-avatar/issues).

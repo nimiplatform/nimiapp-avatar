@@ -1,0 +1,12 @@
+node_modules/
+dist/
+dist-web/
+dist-mobile/
+dist-electron/
+dist-electron-package/
+.env.local
+.env.*.local
+.nimi/local/
+.turbo/
+.vite/
+.DS_Store

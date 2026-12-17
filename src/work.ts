@@ -1,0 +1,300 @@
+import {
+  AnimationClip,
+  AnimationMixer,
+  Box3,
+  Group,
+  LoadingManager,
+  LoopOnce,
+  SkinnedMesh,
+  Vector3,
+} from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import {
+  VRMLoaderPlugin,
+  VRMUtils,
+  VRMLookAtBoneApplier,
+  VRMLookAtExpressionApplier,
+  type VRM,
+} from '@pixiv/three-vrm';
+import {
+  VRMAnimationLoaderPlugin,
+  VRMLookAtQuaternionProxy,
+  createVRMAnimationClip,
+  type VRMAnimation,
+} from '@pixiv/three-vrm-animation';
+
+export interface Work {
+  body: ArrayBuffer;
+  motion?: ArrayBuffer;
+  format: 'vrm' | 'glb';
+}
+
+function glb(bytes: ArrayBuffer) {
+  const view = new DataView(bytes);
+  if (
+    bytes.byteLength < 20 ||
+    view.getUint32(0, true) !== 0x46546c67 ||
+    view.getUint32(4, true) !== 2 ||
+    view.getUint32(8, true) !== bytes.byteLength ||
+    view.getUint32(16, true) !== 0x4e4f534a
+  ) {
+    throw new Error('作品不是完整的 GLB 2.0 文件');
+  }
+  const length = view.getUint32(12, true);
+  const data = JSON.parse(
+    new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes, 20, length)),
+  );
+  if (
+    data.asset?.version !== '2.0' ||
+    data.buffers?.length !== 1 ||
+    data.buffers[0].uri != null ||
+    data.images?.some((image: { uri?: string }) => image.uri != null) ||
+    28 + length > bytes.byteLength ||
+    view.getUint32(24 + length, true) !== 0x004e4942 ||
+    28 + length + view.getUint32(20 + length, true) !== bytes.byteLength
+  ) {
+    throw new Error('请使用资源内嵌且无需外部文件的 GLB 作品');
+  }
+  return data;
+}
+
+function loader() {
+  const manager = new LoadingManager().setURLModifier((url) => {
+    if (!url.startsWith('blob:')) throw new Error('作品不能读取外部资源');
+    return url;
+  });
+  return new GLTFLoader(manager);
+}
+
+async function listeningClip(bytes: ArrayBuffer, body: ArrayBuffer, vrm: VRM) {
+  const json = glb(bytes);
+  const { bodySha256, trigger, end } = json.asset.extras ?? {};
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', body));
+  const hex = [...digest].map((value) => value.toString(16).padStart(2, '0')).join('');
+  if (
+    vrm.meta.metaVersion !== '1' ||
+    (bodySha256 != null && bodySha256 !== hex) ||
+    (trigger != null && trigger !== 'listening') ||
+    (end != null && end !== 'return') ||
+    json.extensions?.VRMC_vrm_animation?.specVersion !== '1.0' ||
+    json.animations?.length !== 1
+  ) {
+    throw new Error('倾听动作与所选 VRM 1.0 身体不匹配，或缺少触发与回正信息');
+  }
+  // three-vrm-animation recreates bone and expression tracks with linear interpolation.
+  if (
+    json.animations[0].samplers.some(
+      (sampler: { interpolation?: string }) => (sampler.interpolation ?? 'LINEAR') !== 'LINEAR',
+    )
+  ) {
+    throw new Error('仅支持 LINEAR 动作。请先在创作工具中确认并烘焙其他插值');
+  }
+  const result = await loader()
+    .register((parser) => new VRMAnimationLoaderPlugin(parser))
+    .parseAsync(bytes, '');
+  const motion: VRMAnimation | undefined = result.userData.vrmAnimations?.[0];
+  if (
+    !motion?.lookAtTrack ||
+    !motion.humanoidTracks.rotation.has('spine') ||
+    !motion.expressionTracks.preset.has('blink') ||
+    !vrm.expressionManager?.getExpression('blink')?.binds.length ||
+    !vrm.lookAt ||
+    (vrm.lookAt.applier instanceof VRMLookAtBoneApplier &&
+      (!vrm.humanoid.getRawBoneNode('leftEye') || !vrm.humanoid.getRawBoneNode('rightEye')))
+  ) {
+    throw new Error('此作品或身体缺少可用的眨眼、脊椎或注视控制');
+  }
+  if (
+    vrm.lookAt.applier instanceof VRMLookAtExpressionApplier &&
+    ['lookUp', 'lookDown', 'lookLeft', 'lookRight'].some(
+      (name) => !vrm.expressionManager?.getExpression(name)?.binds.length,
+    )
+  ) {
+    throw new Error('眼神表情没有绑定实际变形');
+  }
+  const proxy = new VRMLookAtQuaternionProxy(vrm.lookAt);
+  proxy.name = 'VRMLookAtQuaternionProxy';
+  vrm.scene.add(proxy);
+  vrm.lookAt.autoUpdate = false;
+  const clip = createVRMAnimationClip(motion, vrm);
+  if (clip.tracks.length !== json.animations[0].channels.length)
+    throw new Error('目标身体无法执行全部作者通道');
+  return clip;
+}
+
+function checkClip(clip: AnimationClip) {
+  if (
+    !clip.validate() ||
+    !Number.isFinite(clip.duration) ||
+    clip.duration <= 0 ||
+    clip.tracks.length === 0 ||
+    clip.tracks.some(
+      (track) =>
+        !track.values.every(Number.isFinite) ||
+        !track.times.every(
+          (time, i) => Number.isFinite(time) && time >= 0 && (!i || time > track.times[i - 1]),
+        ),
+    )
+  ) {
+    throw new Error('动作包含无效的时间或控制值');
+  }
+}
+
+export async function loadWork(work: Work) {
+  const json = glb(work.body);
+  const vrmAsset = Boolean(json.extensions?.VRMC_vrm || json.extensions?.VRM);
+  if (vrmAsset !== (work.format === 'vrm') || (!vrmAsset && work.motion)) {
+    throw new Error('请分开选择 VRM 身体及关联的 VRMA，或单个二维 GLB');
+  }
+  const parser = loader();
+  if (vrmAsset) parser.register((gltf) => new VRMLoaderPlugin(gltf));
+  const loaded = await parser.parseAsync(work.body, '');
+  const vrm: VRM | undefined = loaded.userData.vrm;
+  try {
+    const textures = await loaded.parser.getDependencies('texture');
+    if (textures.some((item) => !item)) throw new Error('作品中有无法加载的纹理，请重新导出');
+    let clip: AnimationClip | undefined;
+    if (vrmAsset) {
+      if (!vrm) throw new Error('无法加载 VRM 身体');
+      VRMUtils.rotateVRM0(vrm);
+      vrm.humanoid.getNormalizedBoneNode('leftUpperArm')!.rotation.z = -1.24;
+      vrm.humanoid.getNormalizedBoneNode('rightUpperArm')!.rotation.z = 1.24;
+      vrm.update(0);
+      if (work.motion) clip = await listeningClip(work.motion, work.body, vrm);
+    } else {
+      clip = loaded.animations.find((item) => item.name === 'Listening');
+      if (!clip || !clip.tracks.some((track) => track.name.endsWith('.morphTargetInfluences'))) {
+        throw new Error('此二维作品缺少 Listening 网格变形动作');
+      }
+    }
+    if (clip) checkClip(clip);
+    loaded.scene.updateMatrixWorld(true);
+    const bounds = new Box3().setFromObject(loaded.scene, true);
+    if (bounds.isEmpty() || !Number.isFinite(bounds.getSize(new Vector3()).length())) {
+      throw new Error('作品没有可用的身体几何');
+    }
+    return new Performer(loaded.scene, bounds, vrm, clip);
+  } catch (error) {
+    VRMUtils.deepDispose(loaded.scene);
+    throw error;
+  }
+}
+
+export class Performer {
+  onListen?: () => void;
+  onFrame?: (delta: number, mouth: number, emotion: string) => void;
+  readonly root: Group;
+  readonly bounds: Box3;
+  readonly vrm?: VRM;
+  readonly clip?: AnimationClip;
+  readonly mixer: AnimationMixer;
+  readonly notices: string[] = [];
+  #elapsed = 0;
+  #playing = false;
+  #posture = '';
+  #tilt = 0;
+  #emotion = '';
+  #authoredExpressions = new Set<string>();
+
+  constructor(root: Group, bounds: Box3, vrm?: VRM, clip?: AnimationClip) {
+    this.root = root;
+    this.bounds = bounds;
+    this.vrm = vrm;
+    this.clip = clip;
+    this.mixer = new AnimationMixer(root);
+    root.traverse((node) => {
+      if (node instanceof SkinnedMesh) node.frustumCulled = false;
+    });
+    const manager = vrm?.expressionManager;
+    if (vrm && !manager?.getExpression('aa')?.binds.length) this.notices.push('身体不支持语音嘴型');
+    if (vrm && !manager?.getExpression('happy')?.binds.length) this.notices.push('身体未绑定笑容');
+    if (!vrm && clip) this.notices.push('二维作品按烘焙动作播放，无独立语音嘴型');
+    for (const key of ['happy', 'sad', 'angry', 'relaxed', 'surprised', 'aa']) {
+      if (clip?.tracks.some((track) => track.name === manager?.getExpressionTrackName(key)))
+        this.#authoredExpressions.add(key);
+    }
+  }
+
+  get playing() {
+    return this.#playing;
+  }
+  setPosture(name: string) {
+    this.#posture = name;
+  }
+  setEmotion(name: string) {
+    this.#emotion = name;
+  }
+  play() {
+    if (!this.clip) {
+      this.onListen?.();
+      return;
+    }
+    this.stop();
+    this.#playing = true;
+    this.mixer.clipAction(this.clip).reset().setLoop(LoopOnce, 1).play();
+  }
+
+  stop() {
+    this.mixer.stopAllAction();
+    this.#playing = false;
+    this.#elapsed = 0;
+    this.vrm?.lookAt?.reset();
+    this.update(0, 0);
+  }
+
+  update(delta: number, mouth: number) {
+    this.#elapsed += delta;
+    if (this.#playing && this.clip) {
+      this.mixer.update(delta);
+      if (!this.mixer.clipAction(this.clip).isRunning()) {
+        this.mixer.stopAllAction();
+        this.#playing = false;
+        this.#elapsed = 0;
+      }
+    }
+    const vrm = this.vrm;
+    if (!vrm) {
+      this.onFrame?.(delta, mouth, this.#emotion);
+      return;
+    }
+    const manager = vrm.expressionManager;
+    if (!this.#playing) {
+      const t = this.#elapsed;
+      const rests: Record<string, number> = {
+        observe: 0,
+        engage: 0.032,
+        support: 0.045,
+        assist: 0.022,
+        reflect: 0.012,
+        rest: -0.03,
+      };
+      const lean = rests[this.#posture] ?? 0;
+      this.#tilt += (lean - this.#tilt) * (1 - Math.exp(-delta * 4));
+      vrm.humanoid.getNormalizedBoneNode('spine')!.rotation.x = this.#tilt + Math.sin(t * 1.8) * 0.014;
+      manager?.setValue('blink', Math.max(0, 1 - Math.abs((t % 4.2) - 3.82) * 11));
+    }
+    // Some faces blend a smile with closed eyes and lips. Preserve authored
+    // closures by reducing overlapping affect as the eyelids or mouth engage.
+    const blink = manager?.getValue('blink') ?? 0;
+    for (const key of ['happy', 'sad', 'angry', 'relaxed', 'surprised']) {
+      if (this.#playing && this.#authoredExpressions.has(key)) continue;
+      const expression = manager?.getExpression(key);
+      if (!expression) continue;
+      let weight = this.#emotion === key ? 0.46 : 0;
+      if (expression.overrideBlink !== 'none' && blink)
+        weight *= expression.overrideBlink === 'block' ? 0 : 1 - blink;
+      if (expression.overrideMouth !== 'none' && mouth)
+        weight *= expression.overrideMouth === 'block' ? 0 : 1 - mouth;
+      manager!.setValue(key, weight);
+    }
+    if (!this.#playing || !this.#authoredExpressions.has('aa')) manager?.setValue('aa', mouth);
+    vrm.update(delta);
+    vrm.scene.updateMatrixWorld(true);
+  }
+
+  dispose() {
+    this.mixer.stopAllAction();
+    this.mixer.uncacheRoot(this.root);
+    VRMUtils.deepDispose(this.root);
+  }
+}

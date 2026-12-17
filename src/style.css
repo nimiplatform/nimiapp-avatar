@@ -1,0 +1,367 @@
+:root {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-size: 14px;
+  color: #262337;
+  font-weight: 450;
+  background: transparent;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  overflow: hidden;
+  user-select: none;
+}
+#app {
+  position: fixed;
+  inset: 14px;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  gap: 12px;
+}
+#stage {
+  position: absolute;
+  inset: 56px 0 90px;
+  pointer-events: none;
+}
+#stage canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+#stage canvas:active {
+  cursor: grabbing;
+}
+[data-panel] {
+  pointer-events: auto;
+}
+.glass {
+  background: rgba(255, 254, 252, 0.97);
+  box-shadow:
+    0 5px 13px #27203425,
+    0 1px 3px #27203415;
+  border: 1px solid #30264d14;
+  border-radius: 22px;
+}
+.bar,
+.brand,
+.row,
+form,
+button,
+.message {
+  display: flex;
+  align-items: center;
+}
+.bar {
+  max-width: 100%;
+  padding: 5px 7px;
+  gap: 4px;
+  border-radius: 30px;
+}
+.brand {
+  gap: 8px;
+  min-width: 0;
+  margin-right: 4px;
+}
+.brand b {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+}
+.brand img {
+  height: 28px;
+}
+button {
+  cursor: pointer;
+  justify-content: center;
+  gap: 5px;
+  min-height: 34px;
+  min-width: 34px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  color: inherit;
+  white-space: nowrap;
+  background: transparent;
+  border: 0;
+  border-radius: 14px;
+  padding: 6px 9px;
+}
+button:hover {
+  background: #edeaf5;
+}
+button:focus-visible,
+input:focus-visible {
+  outline: 3px solid #a481ee;
+  outline-offset: 1px;
+}
+button:disabled {
+  color: #928ba3;
+  cursor: default;
+  opacity: 0.65;
+}
+button[aria-pressed='true'],
+.secondary {
+  color: #633dad;
+  background: #eee8fc;
+}
+button svg {
+  width: 17px;
+  height: 17px;
+  stroke-width: 1.9;
+}
+.bar button {
+  padding: 5px;
+  border-radius: 50%;
+}
+.chip {
+  border-radius: 20px;
+  background: #eee8fc;
+  color: #6742ab;
+  font-size: 11px;
+  padding: 4px 7px;
+  white-space: nowrap;
+}
+.menu {
+  position: absolute;
+  top: 51px;
+  right: 8px;
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+  max-width: 265px;
+  z-index: 2;
+  overflow: auto;
+  max-height: calc(100% - 60px);
+}
+.menu > button {
+  justify-content: start;
+}
+.menu small {
+  padding: 5px 9px 9px;
+}
+.row {
+  justify-content: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.welcome {
+  padding: 26px 24px 22px;
+  margin: auto 0;
+  width: min(100%, 345px);
+  text-align: center;
+  border-radius: 30px;
+  overflow: auto;
+}
+.art {
+  position: relative;
+  margin: auto;
+  width: 92px;
+  height: 80px;
+  display: grid;
+  place-items: center;
+}
+.art img {
+  width: 76px;
+  transform: rotate(-7deg);
+  filter: drop-shadow(0 7px 6px #6742ab30);
+}
+.art i {
+  position: absolute;
+  top: -9px;
+  right: -5px;
+  font-size: 24px;
+  color: #d98804;
+}
+h1 {
+  font-size: 23px;
+  margin: 19px 0 8px;
+}
+p {
+  margin: 0;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.welcome p {
+  color: #5c556d;
+  font-size: 14px;
+  text-align: start;
+}
+.divider {
+  color: #837c8e;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  margin: 18px 0;
+}
+.divider:before,
+.divider:after {
+  content: '';
+  background: #e4deeb;
+  flex: 1;
+  height: 1px;
+}
+.welcome button {
+  width: 100%;
+  padding: 13px 16px;
+  margin-bottom: 9px;
+  font-size: 14px;
+}
+.primary {
+  background: #6a43c5;
+  color: white;
+}
+.primary:hover {
+  background: #5431a6;
+}
+.primary:disabled {
+  background: #ece8f1;
+  color: #797082;
+}
+small {
+  display: block;
+  line-height: 1.55;
+  color: #675f75;
+  font-size: 12px;
+}
+.welcome small {
+  margin-top: 13px;
+  text-align: start;
+}
+.bottom {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(100%, 375px);
+  position: absolute;
+  bottom: 0;
+  max-height: calc(100% - 61px);
+}
+.panel {
+  padding: 10px 11px;
+  overflow: auto;
+  flex-shrink: 0;
+  max-height: 55vh;
+}
+.panel small {
+  text-align: center;
+  padding-top: 5px;
+}
+.message {
+  padding: 11px 14px;
+  gap: 4px;
+  justify-content: space-between;
+  word-break: break-word;
+  line-height: 1.45;
+  max-height: 110px;
+  overflow: auto;
+}
+.warning {
+  color: #8a301b;
+  background: #fff0e8;
+}
+.captions {
+  padding: 12px 14px 5px;
+  display: flex;
+  flex-direction: column;
+  min-height: 75px;
+}
+.latest,
+.history {
+  overflow: auto;
+  user-select: text;
+  max-height: 18vh;
+}
+.history {
+  max-height: 48vh;
+}
+.captions b {
+  font-size: 12px;
+  margin-right: 6px;
+  color: #7243bb;
+}
+.captions p + p {
+  margin-top: 5px;
+}
+.captions .user b {
+  color: #397675;
+}
+.captions .row {
+  justify-content: space-between;
+}
+.captions button {
+  color: #615772;
+  font-size: 12px;
+}
+.notice {
+  padding: 6px;
+  margin-bottom: 8px;
+  color: #5b397f;
+  overflow-wrap: anywhere;
+}
+form {
+  gap: 6px;
+}
+form button {
+  border-radius: 50%;
+}
+input {
+  border: 0;
+  border-radius: 16px;
+  min-width: 0;
+  flex: 1;
+  background: #f2eff7;
+  padding: 11px;
+  font: inherit;
+  color: inherit;
+}
+form + .row {
+  margin-top: 6px;
+}
+.row span {
+  font-size: 12px;
+  color: #66359c;
+}
+@media (max-width: 360px) {
+  #app {
+    inset: 10px;
+  }
+  .bar {
+    gap: 0;
+  }
+  .welcome {
+    padding: 15px;
+  }
+  .row {
+    gap: 0;
+  }
+  .panel {
+    padding: 8px;
+  }
+  .row button {
+    padding-inline: 7px;
+  }
+}
+@media (max-height: 590px) {
+  .welcome {
+    padding: 16px;
+  }
+  .art img {
+    width: 55px;
+  }
+  .art {
+    height: 57px;
+  }
+  .welcome h1 {
+    margin-top: 10px;
+  }
+}
