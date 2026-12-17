@@ -12,3 +12,11 @@ export function companionBounds(rect: Rect, area: Rect, scale: number): Rect {
     height,
   };
 }
+
+const windowScales = [0.8, 0.85, 1, 1.15, 1.3, 1.45, 1.5] as const;
+export type WindowScale = (typeof windowScales)[number];
+
+export function adjacentScale(current: WindowScale, direction: 'smaller' | 'larger'): WindowScale {
+  const index = windowScales.indexOf(current);
+  return windowScales[index + (direction === 'larger' ? 1 : -1)] ?? current;
+}

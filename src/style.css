@@ -15,12 +15,22 @@ body {
 }
 #app {
   position: fixed;
-  inset: 14px;
+  /* A floating Center button occupies 46px plus the edge inset. Keep a
+     small gap on its side and leave the stage at its native size. */
+  --margin: 14px;
+  --edge-space: 68px;
+  inset: var(--margin) var(--edge-space);
   pointer-events: none;
   display: flex;
   align-items: center;
   flex-direction: column;
   gap: 12px;
+}
+#app[data-center='left'] {
+  right: var(--margin);
+}
+#app[data-center='right'] {
+  left: var(--margin);
 }
 #stage {
   position: absolute;
@@ -133,11 +143,11 @@ button svg {
 .menu {
   position: absolute;
   top: 51px;
-  right: 8px;
+  right: 0;
   display: flex;
   flex-direction: column;
   padding: 10px;
-  max-width: 265px;
+  max-width: min(265px, 100%);
   z-index: 2;
   overflow: auto;
   max-height: calc(100% - 60px);
@@ -333,7 +343,7 @@ form + .row {
 }
 @media (max-width: 360px) {
   #app {
-    inset: 10px;
+    --margin: 10px;
   }
   .bar {
     gap: 0;

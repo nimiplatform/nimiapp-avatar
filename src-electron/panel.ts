@@ -1,8 +1,8 @@
 import { BrowserWindow, ipcMain, powerMonitor, screen } from 'electron';
-import { companionBounds } from './placement.ts';
+import { adjacentScale, companionBounds, type WindowScale } from './placement.ts';
 
 export function attachPanel(panel: BrowserWindow, trusted: (url: string) => boolean) {
-  let scale = 1;
+  let scale: WindowScale = 1;
   let dragging: { dx: number; dy: number } | undefined;
   let suspended = false;
   let ignored = false;
@@ -76,11 +76,8 @@ export function attachPanel(panel: BrowserWindow, trusted: (url: string) => bool
         panel.setAlwaysOnTop(false);
         break;
       case 'larger':
-        scale = Math.min(1.5, scale + 0.15);
-        fit();
-        break;
       case 'smaller':
-        scale = Math.max(0.8, scale - 0.15);
+        scale = adjacentScale(scale, action);
         fit();
         break;
       case 'grab': {
