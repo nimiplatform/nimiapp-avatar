@@ -6,11 +6,79 @@ import {
 } from '@nimiplatform/kit/features/agent-realtime';
 import type { LocalAppConversationScope } from '@nimiplatform/kit/features/chat/headless';
 import type { NimiAppRuntimeClient, NimiLocalAppClient } from '@nimiplatform/sdk/app';
-import { createNimiError, extractNimiErrorFields, ReasonCode } from '@nimiplatform/sdk/types';
+import { createNimiError, extractNimiErrorFields, type NimiError } from '@nimiplatform/sdk/types';
 import type { VoiceOutput } from './audio.ts';
 
 function nativeClient(client: NimiAppRuntimeClient): client is NimiLocalAppClient {
   return 'agentRealtime' in client;
+}
+
+// Admission, live input and hangup may return the same public code. Never
+// put transport text, provider details, or credentials into the call panel.
+function callFailure(cause: unknown, phase: 'open' | 'live' | 'close'): NimiError {
+  const fields = extractNimiErrorFields(cause);
+  const reason = fields.reasonCode || fields.code || fields.message || '';
+  const key = reason.toLowerCase().replaceAll('_', '-');
+  const opening = phase === 'open';
+  const timeout = ['ai-provider-timeout', 'operation-timeout', 'timeout'].includes(key);
+  let detail: string;
+  if (phase === 'close') {
+    detail = timeout
+      ? '关闭通话超时，请检查连接并确认通话是否结束。'
+      : '未能确认通话已结束，请检查 Nimi Home 的连接状态。';
+  } else {
+    switch (key) {
+      case 'ai-provider-auth-failed':
+        detail = '语音服务未通过身份验证。请在 Nimi Home 检查连接配置和模型访问权限。';
+        break;
+      case 'runtime-access-denied':
+      case 'local-app-access-denied':
+      case 'permission-denied':
+        detail = '没有实时通话权限。请在 Nimi Home 检查应用和模型的访问权限。';
+        break;
+      case 'ai-provider-rate-limited':
+        detail =
+          '语音服务可能已达额度上限或受到限流。请在 Nimi Home 确认所用连接，再查看服务方的使用限制。';
+        break;
+      case 'ai-model-not-found':
+        detail = '找不到所选实时语音模型。请在 Nimi Home 的伙伴模型设置中重新选择可用模型。';
+        break;
+      case 'ai-provider-unavailable':
+        detail = '实时语音服务暂不可用。请先在 Nimi Home 检查连接和所选实时语音模型是否可用。';
+        break;
+      case 'ai-realtime-session-closed':
+        detail = opening ? '实时通话在连接期间已关闭。请检查 Nimi Home 的连接状态。' : '实时通话已关闭。';
+        break;
+      case 'ai-realtime-session-not-found':
+        detail = '找不到本次实时通话。请在 Nimi Home 检查连接状态。';
+        break;
+      case 'ai-media-option-unsupported':
+        detail = opening
+          ? '当前模型不支持伙伴通话所需的轮次控制。请在 Nimi Home 的伙伴模型设置中选择支持手动轮次的实时语音模型。'
+          : '当前实时语音选项不受支持。';
+        break;
+      case 'kit-agent-realtime-microphone-permission-denied':
+        detail = '未获麦克风权限。请在系统设置中允许 Nimi Avatar 使用麦克风。';
+        break;
+      case 'kit-agent-realtime-microphone-unavailable':
+        detail = '无法使用麦克风，请检查输入设备。';
+        break;
+      default:
+        if (timeout)
+          detail = opening
+            ? '实时语音连接超时。请在 Nimi Home 检查连接和模型状态。'
+            : '实时语音响应超时，请检查连接。';
+        else
+          detail = opening
+            ? '未能建立通话。请在 Nimi Home 检查连接和实时语音模型。'
+            : '实时通话遇到问题，请检查连接和音频设备。';
+    }
+  }
+  return createNimiError({
+    reasonCode: fields.reasonCode || fields.code || 'KIT_AGENT_REALTIME_RUNTIME_FAILED',
+    message: opening ? detail + '未开始收音。' : detail,
+    retryable: false,
+  });
 }
 
 export function callStatus(
@@ -40,6 +108,12 @@ export function callStatus(
 export class Call {
   #session: NimiAgentRealtimeSession;
   #retired = false;
+  #rejectedOpen?: NimiError;
+
+  #issue(cause: unknown) {
+    if (this.#rejectedOpen && cause === this.#rejectedOpen) return this.#rejectedOpen;
+    return callFailure(cause, 'live');
+  }
   #deadline = Infinity;
   #tick?: ReturnType<typeof setTimeout>;
 
@@ -88,29 +162,8 @@ export class Call {
           try {
             return await client.agentRealtime.open(request);
           } catch (cause) {
-            const fields = extractNimiErrorFields(cause);
-            const reason = fields.reasonCode || fields.code || fields.message;
-            let message: string;
-            if (reason === 'ai-provider-unavailable' || reason === ReasonCode.AI_PROVIDER_UNAVAILABLE) {
-              message =
-                '实时语音服务暂不可用，未开始收音。请先在 Nimi Home 检查连接和所选实时语音模型是否可用。';
-            } else if (
-              request.turnDetection === 'manual' &&
-              (reason === 'ai-media-option-unsupported' ||
-                reason === ReasonCode.AI_MEDIA_OPTION_UNSUPPORTED)
-            ) {
-              message =
-                '当前模型不支持伙伴通话所需的轮次控制。请在 Nimi Home 的伙伴模型设置中选择支持手动轮次的实时语音模型。';
-            } else {
-              throw cause;
-            }
-            throw createNimiError({
-              ...fields,
-              reasonCode: reason,
-              message,
-              retryable: false,
-              cause,
-            });
+            this.#rejectedOpen = callFailure(cause, 'open');
+            throw this.#rejectedOpen;
           }
         },
       },
@@ -127,7 +180,12 @@ export class Call {
     this.#session.subscribeState((state) => {
       if (state.lifecycle === 'closed' || state.lifecycle === 'failed' || state.lifecycle === 'closing')
         clearTimeout(this.#tick);
-      change(state);
+      if (!state.error) change(state);
+      else
+        change({
+          ...state,
+          error: state.closeUnconfirmed ? callFailure(state.error, 'close') : this.#issue(state.error),
+        });
     });
     const partial = new Map<string, string>();
     this.#session.subscribeEvents((event) => {
@@ -144,8 +202,12 @@ export class Call {
 
   async start() {
     if (!this.#active) return;
-    await this.#session.open();
-    if (this.#active) await this.#session.requestCapture();
+    try {
+      await this.#session.open();
+      if (this.#active) await this.#session.requestCapture();
+    } catch (error) {
+      throw this.#issue(error);
+    }
   }
   // Only the issuing call can surface an input failure. A late reply
   // after hangup must not report an error on its replacement.
@@ -154,7 +216,7 @@ export class Call {
     try {
       await operation();
     } catch (error) {
-      if (!this.#retired) throw error;
+      if (!this.#retired) throw this.#issue(error);
     }
   }
 
@@ -171,6 +233,10 @@ export class Call {
   async close() {
     this.#retired = true;
     clearTimeout(this.#tick);
-    await this.#session.close();
+    try {
+      await this.#session.close();
+    } catch (error) {
+      throw callFailure(error, 'close');
+    }
   }
 }

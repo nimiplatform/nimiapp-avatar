@@ -108,7 +108,7 @@ test('real-time interruption names the original output and retries a failed clos
     outputTrackId: 'o1',
     interruptAgentTurn: true,
   });
-  await assert.rejects(call.close(), /unconfirmed/);
+  await assert.rejects(call.close(), /确认通话已结束/);
   assert.equal(state.closeUnconfirmed, true);
   await call.close();
   assert.equal(state.lifecycle, 'closed');
@@ -117,7 +117,7 @@ test('real-time interruption names the original output and retries a failed clos
 });
 
 for (const reason of ['ai-provider-unavailable', 'ai-media-option-unsupported']) {
-  test(`after admission, ${reason} keeps the original subscription error`, async (t) => {
+  test(`after admission, ${reason} cannot claim capture never began`, async (t) => {
     const issue = Object.assign(Error(reason), { reasonCode: reason });
     const appendInput = t.mock.fn();
     const session = {
@@ -135,7 +135,14 @@ for (const reason of ['ai-provider-unavailable', 'ai-media-option-unsupported'])
       () => {},
       () => {},
     );
-    await assert.rejects(call.start(), { message: reason });
+    await assert.rejects(call.start(), (error) => {
+      assert.equal(error.reasonCode, reason);
+      assert.doesNotMatch(
+        error.message,
+        /未开始收音|手动轮次|ai-provider-unavailable|ai-media-option-unsupported/,
+      );
+      return true;
+    });
     assert.equal(appendInput.mock.callCount(), 0);
   });
 }
@@ -185,7 +192,7 @@ test('manual admission preserves the original reason and ignores unrelated struc
     ),
     {
       reasonCode: 'local-app-access-denied',
-      message: 'ai-media-option-unsupported',
+      message: /权限/,
     },
   );
 });

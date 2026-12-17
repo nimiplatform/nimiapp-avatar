@@ -287,7 +287,7 @@ test('manual-turn admission failure explains the model change without recording 
   assert.equal(open.mock.callCount(), 1);
 });
 
-test('another media operation or a different call failure keeps its own explanation', async (t) => {
+test('only the call open maps rate limits and clears an earlier unrelated failure', async (t) => {
   const r = receiverTest(t);
   await turn();
   r.companion.report(Error('ai-media-option-unsupported'));
@@ -300,7 +300,8 @@ test('another media operation or a different call failure keeps its own explanat
   const opening = r.companion.beginCall().catch(r.companion.report);
   assert.equal(r.state().error, '');
   await opening;
-  assert.equal(r.state().error, 'ai-provider-rate-limited');
+  assert.match(r.state().error, /额度.*限流/);
+  assert.doesNotMatch(r.state().error, /手动轮次/);
 });
 
 // Keep the real Kit session and its negotiated framing. Only the device
@@ -618,4 +619,62 @@ test('provider unavailable before capture preserves the draft, cancels the deadl
   assert.equal(r.realtime.subscribe.mock.callCount(), 0);
   assert.equal(r.realtime.appendInput.mock.callCount(), 0);
   assert.equal(r.realtime.close.mock.callCount(), 0);
+});
+
+for (const [reason, hint] of [
+  ['ai-provider-auth-failed', /连接配置.*权限/],
+  ['ai-provider-rate-limited', /额度.*限流/],
+  ['ai-model-not-found', /找不到.*模型/],
+  ['ai-provider-timeout', /连接超时/],
+  ['OPERATION_TIMEOUT', /连接超时/],
+  ['AI_PROVIDER_AUTH_FAILED', /连接配置.*权限/],
+  ['AI_PROVIDER_RATE_LIMITED', /额度.*限流/],
+  ['AI_MODEL_NOT_FOUND', /找不到.*模型/],
+  ['AI_REALTIME_SESSION_CLOSED', /连接.*关闭/],
+  ['timeout', /连接超时/],
+  ['ai-realtime-session-closed', /连接.*关闭/],
+  ['ai-realtime-session-not-found', /找不到.*通话/],
+  ['local-app-access-denied', /权限/],
+  ['unknown', /未能建立通话/],
+]) {
+  test(`opening failure ${reason} gives safe guidance without capture or renewal`, async (t) => {
+    const r = timedConversation(t);
+    await turn();
+    r.companion.chat.edit('留给下次');
+    r.realtime.open.mock.mockImplementationOnce(async () => {
+      const error = Error('private upstream message');
+      if (reason !== 'unknown')
+        Object.assign(error, { reasonCode: reason, retryable: true, actionHint: 'private details' });
+      throw error;
+    });
+    await r.companion.beginCall(true).catch(r.companion.report);
+    await r.advance(12000);
+    const view = r.state();
+    assert.match(view.error, hint);
+    assert.match(view.error, /未开始收音/);
+    assert.doesNotMatch(view.error, /private|手动轮次|已扣费/);
+    assert.equal(view.remainingSeconds, undefined);
+    assert.equal(view.chat.text, '留给下次');
+    assert.equal(r.devices.getUserMedia.mock.callCount(), 0);
+    assert.equal(r.realtime.open.mock.callCount(), 1);
+    assert.equal(r.realtime.appendInput.mock.callCount(), 0);
+    assert.equal(r.realtime.subscribe.mock.callCount(), 0);
+    assert.ok(r.callStates.every((state) => !state.error?.message.includes('private')));
+  });
+}
+
+test('timeout while closing reports unconfirmed closure without leaking details or claiming capture never began', async (t) => {
+  const r = timedConversation(t);
+  await turn();
+  await r.companion.beginCall();
+  r.realtime.close.mock.mockImplementationOnce(async () => {
+    throw Object.assign(Error('private upstream message'), { reasonCode: 'ai-provider-timeout' });
+  });
+  await r.companion.closeCall().catch(r.companion.report);
+  const view = r.state();
+  assert.equal(view.call.closeUnconfirmed, true);
+  assert.match(view.error, /关闭.*超时/);
+  assert.doesNotMatch(view.error, /private|未开始收音/);
+  assert.match(callStatus(view.call, ''), /仍在计费/);
+  await r.companion.closeCall();
 });
