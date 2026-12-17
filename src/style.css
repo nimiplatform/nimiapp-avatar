@@ -366,7 +366,8 @@ form + .row {
   }
 }
 
-/* Leave the character's feet above the two-line conversation tray. */
-body:has(.captions) #stage:has(canvas:not(.portrait)) {
-  bottom: min(235px, 41vh);
+/* Flowing captions and input errors can change the controls' height. Keep
+   the full-body silhouette visible while preserving intentional close-ups. */
+#stage:has(canvas:not(.portrait)) {
+  bottom: clamp(90px, var(--tray-height, 90px), calc(100vh - 186px));
 }

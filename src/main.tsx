@@ -2,7 +2,7 @@ import icon from '../assets/app-icon.png';
 import '@nimiplatform/app-shell/runtime';
 import { waitForNimiShell } from '@nimiplatform/app-shell';
 import { createRoot } from 'react-dom/client';
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import {
   ArrowUp,
   AudioLines,
@@ -56,6 +56,7 @@ function Panel({ view }: { view: View }) {
   const [portrait, setPortrait] = useState(false);
   const [confirm, setConfirm] = useState<'call' | { messageId: string } | null>(null);
   const [history, setHistory] = useState(false);
+  const tray = useRef<HTMLElement>(null);
   const meter = useRef<HTMLProgressElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const voiceFile = useRef<HTMLInputElement>(null);
@@ -80,6 +81,22 @@ function Panel({ view }: { view: View }) {
   const active = Boolean(preview || display);
   const inputDisabled =
     chat.status !== 'ready' || !!pending || inFlight || !!call || !!confirm || !!upload || view.busy;
+
+  useLayoutEffect(() => {
+    const controls = tray.current!;
+    const reserve = () => {
+      const bottom = Math.ceil(window.innerHeight - controls.getBoundingClientRect().top) + 6;
+      document.documentElement.style.setProperty('--tray-height', bottom + 'px');
+    };
+    const observer = new ResizeObserver(reserve);
+    observer.observe(controls);
+    window.addEventListener('resize', reserve);
+    reserve();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', reserve);
+    };
+  }, []);
 
   useEffect(() => {
     setMore(false);
@@ -114,7 +131,13 @@ function Panel({ view }: { view: View }) {
     </button>
   );
   const motion = (
-    <button disabled={!view.hasMotion} onClick={() => companion.stage?.actor.play()}>
+    <button
+      disabled={!view.hasMotion}
+      onClick={() => {
+        setMore(false);
+        companion.stage?.actor.play();
+      }}
+    >
       <Play />
       播放倾听
     </button>
@@ -257,7 +280,7 @@ function Panel({ view }: { view: View }) {
           </small>
         </section>
       )}
-      <section className="bottom">
+      <section ref={tray} className="bottom">
         {view.busy && (
           <p data-panel role="status" className="glass message">
             正在检查作品和实际画面…

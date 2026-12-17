@@ -105,7 +105,13 @@ export class VoiceInput {
       if (!text.trim()) throw new Error('未识别到说话内容');
       await accept(text.trim(), signal);
     } catch (error) {
-      if (!signal.aborted) throw error;
+      if (signal.aborted) return;
+      if (error instanceof Error && error.message === 'ai-provider-rate-limited') {
+        throw new Error('转写服务已限流，未添加文字或发送消息。请稍后再试，或在 Nimi Home 检查服务额度。', {
+          cause: error,
+        });
+      }
+      throw error;
     } finally {
       if (!signal.aborted) this.#update('idle');
     }

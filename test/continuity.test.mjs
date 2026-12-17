@@ -294,3 +294,23 @@ test('cancel while reading a file suppresses upload and late edits', async () =>
   await reading;
   assert.equal(requested, false);
 });
+
+test('a rate-limited transcription leaves the draft intact and permits a new user choice', async () => {
+  const states = [];
+  const capture = new VoiceInput(
+    { cancel: async () => {} },
+    {
+      transcribeVoice: async () => {
+        throw Error('ai-provider-rate-limited');
+      },
+    },
+    scope,
+    (mode) => states.push(mode),
+  );
+  const file = new File(['data'], 'clip.wav', { type: 'audio/wav' });
+  await assert.rejects(
+    capture.file(file, () => assert.fail('no append on error')),
+    /限流，未添加文字或发送消息/,
+  );
+  assert.deepEqual(states, ['transcribing', 'idle']);
+});
