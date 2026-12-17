@@ -180,6 +180,15 @@ export async function loadWork(work: Work) {
   }
 }
 
+const rests: Record<string, number> = {
+  observe: 0,
+  engage: 0.032,
+  support: 0.045,
+  assist: 0.022,
+  reflect: 0.012,
+  rest: -0.03,
+};
+
 export class Performer {
   onListen?: () => void;
   onFrame?: (delta: number, mouth: number, emotion: string) => void;
@@ -260,14 +269,6 @@ export class Performer {
     const manager = vrm.expressionManager;
     if (!this.#playing) {
       const t = this.#elapsed;
-      const rests: Record<string, number> = {
-        observe: 0,
-        engage: 0.032,
-        support: 0.045,
-        assist: 0.022,
-        reflect: 0.012,
-        rest: -0.03,
-      };
       const lean = rests[this.#posture] ?? 0;
       this.#tilt += (lean - this.#tilt) * (1 - Math.exp(-delta * 4));
       vrm.humanoid.getNormalizedBoneNode('spine')!.rotation.x = this.#tilt + Math.sin(t * 1.8) * 0.014;

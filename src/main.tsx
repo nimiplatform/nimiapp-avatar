@@ -12,6 +12,7 @@ import {
   Ellipsis,
   EyeOff,
   FileUp,
+  Focus,
   Hand,
   Mic,
   Minus,
@@ -52,6 +53,7 @@ function Panel({ view }: { view: View }) {
   const [more, setMore] = useState(false);
   const [pinned, setPinned] = useState(true);
   const [smile, setSmile] = useState(false);
+  const [portrait, setPortrait] = useState(false);
   const [confirm, setConfirm] = useState<'call' | { messageId: string } | null>(null);
   const [history, setHistory] = useState(false);
   const meter = useRef<HTMLProgressElement>(null);
@@ -81,8 +83,11 @@ function Panel({ view }: { view: View }) {
     setMore(false);
     setConfirm(null);
     setHistory(false);
-    setSmile(false);
   }, [display?.displayId, preview, view.visible]);
+  useEffect(() => {
+    setSmile(false);
+    setPortrait(false);
+  }, [companion.stage]);
   useEffect(() => {
     if (transcript.current && !history) transcript.current.scrollTop = transcript.current.scrollHeight;
   }, [projection?.throughSequence, history, view.caption]);
@@ -160,6 +165,19 @@ function Panel({ view }: { view: View }) {
               置顶
             </button>
           </div>
+          {active && (
+            <button
+              aria-pressed={portrait}
+              onClick={() => {
+                companion.stage?.portrait(!portrait);
+                setPortrait(!portrait);
+                setMore(false);
+              }}
+            >
+              <Focus />
+              {portrait ? '显示全身' : '查看近景'}
+            </button>
+          )}
           {display && (
             <>
               <button aria-pressed={display.quiet} onClick={() => run(companion.quiet(!display.quiet))}>

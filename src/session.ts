@@ -60,6 +60,7 @@ export class Companion {
   }
   #poller?: ReturnType<typeof setTimeout>;
   #release?: Promise<void>;
+  #lastVisibility = Promise.resolve();
   #stopped = false;
 
   constructor(target: HTMLElement, notify: (change: View) => void) {
@@ -171,7 +172,9 @@ export class Companion {
       }
       await this.#retire();
       if (old && old.displayId !== displayId)
-        await client.receive({ action: 'release', displayId: old.displayId });
+        await client.receive({ action: 'release', displayId: old.displayId }).catch(() => {
+          if (!signal.aborted) this.report('旧窗口的停声回执未确认。系统确认可播放前，本窗口会保持安静');
+        });
       signal.throwIfAborted();
       const lease = new AbortController();
       this.#lease = lease;
@@ -349,11 +352,14 @@ export class Companion {
   }
 
   async mute(value: boolean) {
+    this.#set({ muted: value });
     if (value) {
       this.#audio.stop();
-      if (this.call) await this.closeCall();
+      if (this.call) {
+        await this.closeCall();
+        return;
+      }
     }
-    this.#set({ muted: value });
     await this.#visibility();
   }
 
@@ -361,7 +367,15 @@ export class Companion {
     const { display, visible, muted } = this.#view;
     if (!display || !this.#receiver) return;
     const action = !visible ? 'hidden' : muted || this.call ? 'muted' : 'visible';
-    await this.#receiver.receive({ action, displayId: display.displayId });
+    const receiver = this.#receiver;
+    // Serialize visibility edges. A delayed hide must precede the following recall,
+    // and an already retired grant must never be reactivated.
+    const lease = this.#lease;
+    const send = this.#lastVisibility.then(async () => {
+      if (!lease?.signal.aborted) await receiver.receive({ action, displayId: display.displayId });
+    });
+    this.#lastVisibility = send.catch(() => {});
+    await send;
   }
 
   visible = (visible: boolean) => {
@@ -385,15 +399,16 @@ export class Companion {
     if (!display || !this.#scope || !visible || muted || this.call) return;
     this.#audio.stop();
     const { agentHandle, conversationAnchorId } = display;
+    const lease = this.#lease;
     const call: Call = new Call(
       this.#scope.client,
       { agentHandle, conversationAnchorId },
       this.#audio,
       (state) => {
-        if (this.call === call) this.#set({ call: state });
+        if (!lease?.signal.aborted && this.call === call) this.#set({ call: state });
       },
       (caption) => {
-        if (this.call === call && this.#view.visible) this.#set({ caption });
+        if (!lease?.signal.aborted && this.call === call && this.#view.visible) this.#set({ caption });
       },
     );
     this.call = call;
@@ -420,18 +435,18 @@ export class Companion {
 
   async #retire() {
     this.#lease?.abort();
+    this.#lastVisibility = Promise.resolve();
     this.#appearance?.abort();
     this.#audio.stop();
     this.chat?.close();
     this.chat = undefined;
     this.stage?.dispose();
     this.stage = undefined;
-    this.#set({
-      ...emptyView,
-      visible: this.#view.visible,
-      muted: this.#view.muted,
-      busy: this.#view.busy,
-    });
+    // Replace the session view so optional fields from the previous grant
+    // cannot survive release or be reused by the next poll.
+    const { visible, muted, busy } = this.#view;
+    this.#view = { ...emptyView, visible, muted, busy };
+    if (!this.#stopped) this.#notify(this.#view);
     const capture = this.input;
     this.input = undefined;
     this.#release = Promise.all([capture?.cancel(), this.closeCall()]).then(() => {});

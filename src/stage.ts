@@ -16,6 +16,7 @@ export class Stage {
   readonly scene = new Scene();
   readonly canvas = this.renderer.domElement;
   #frame = 0;
+  #portrait = false;
   #last = 0;
   #pixel = new Uint8Array(4);
   #observer: ResizeObserver;
@@ -23,9 +24,9 @@ export class Stage {
 
   constructor(actor: Performer) {
     this.actor = actor;
-    const sun = new DirectionalLight(0xfff4e7, 1.85);
+    const sun = new DirectionalLight(0xfff4e7, actor.vrm ? 1.24 : 1.85);
     sun.position.set(-1, 2, 3);
-    this.scene.add(actor.root, sun, new HemisphereLight(0xfffaff, 0xe3deff, 1.9));
+    this.scene.add(actor.root, sun, new HemisphereLight(0xfffaff, 0xe3deff, actor.vrm ? 1.26 : 1.9));
     this.#observer = new ResizeObserver(() =>
       this.resize(this.canvas.clientWidth, this.canvas.clientHeight),
     );
@@ -49,13 +50,22 @@ export class Stage {
     }
   }
 
+  portrait(enabled: boolean) {
+    this.#portrait = enabled;
+    this.resize(this.canvas.clientWidth, this.canvas.clientHeight);
+  }
+
   resize(w: number, h: number) {
     if (!w || !h) return;
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.setSize(w, h, false);
     const size = this.actor.bounds.getSize(new Vector3());
     const center = this.actor.bounds.getCenter(new Vector3());
-    const radius = Math.max(size.y, (size.x * h) / w) * 0.54;
+    let radius = Math.max(size.y, (size.x * h) / w) * 0.54;
+    if (this.#portrait) {
+      radius *= 0.38;
+      center.y = this.actor.bounds.max.y - radius * 0.8;
+    }
     const camera = this.camera;
     camera.top = radius;
     camera.bottom = -radius;
