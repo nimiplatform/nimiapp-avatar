@@ -20,3 +20,17 @@ export function adjacentScale(current: WindowScale, direction: 'smaller' | 'larg
   const index = windowScales.indexOf(current);
   return windowScales[index + (direction === 'larger' ? 1 : -1)] ?? current;
 }
+
+// Preserve the fraction of available window travel in DIP. A window filling
+// one axis has no preferred position on that axis, so center it on arrival.
+export function moveBetweenWorkAreas(rect: Rect, from: Rect, to: Rect, scale: WindowScale): Rect {
+  const { width, height } = companionBounds(rect, to, scale);
+  const fraction = (offset: number, travel: number) =>
+    travel > 0 ? Math.max(0, Math.min(1, offset / travel)) : 0.5;
+  return {
+    x: to.x + Math.round(fraction(rect.x - from.x, from.width - rect.width) * (to.width - width)),
+    y: to.y + Math.round(fraction(rect.y - from.y, from.height - rect.height) * (to.height - height)),
+    width,
+    height,
+  };
+}

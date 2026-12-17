@@ -28,6 +28,7 @@ function windowTest(t, areas) {
     minimized = false,
     ignored = false;
   const messages = [];
+  const availability = [];
   const positions = [];
   const cursor = { x: 180, y: 144 };
   const panel = Object.assign(new EventEmitter(), {
@@ -35,7 +36,12 @@ function windowTest(t, areas) {
       mainFrame: {},
       getURL: () => 'app',
       getZoomFactor: () => 1.25,
-      send: (_, value, position) => {
+      send: (channel, ...args) => {
+        if (channel === 'avatar:can-move-screen') {
+          availability.push(args);
+          return;
+        }
+        const [value, position] = args;
         messages.push(value);
         positions.push(position);
       },
@@ -73,6 +79,7 @@ function windowTest(t, areas) {
       this.emit('restore');
     },
   });
+  screen.getAllDisplays = () => [...areas];
   screen.getCursorScreenPoint = () => ({ ...cursor });
   screen.getDisplayMatching = ({ x, y, width, height }) =>
     areas.find(
@@ -87,7 +94,16 @@ function windowTest(t, areas) {
     ipcMain.emit('avatar:panel', { sender, senderFrame: sender.mainFrame, ...change }, action);
   attachPanel(panel, (url) => url === 'app');
   t.after(() => panel.emit('closed'));
-  return { panel, send, cursor, positions, bounds: () => rect, ignored: () => ignored, messages };
+  return {
+    panel,
+    send,
+    availability,
+    cursor,
+    positions,
+    bounds: () => rect,
+    ignored: () => ignored,
+    messages,
+  };
 }
 
 const primary = { scaleFactor: 2, workArea: { x: 0, y: 30, width: 1440, height: 840 } };
@@ -180,4 +196,67 @@ test('recall reports only in-window CSS coordinates, including zoom, and ignores
     send('recall');
     assert.equal(positions.at(-1), undefined);
   }
+});
+
+const retina = { ...primary, id: 40 };
+const external = { id: 12, scaleFactor: 1, workArea: { x: -2560, y: -250, width: 2560, height: 1410 } };
+
+test('keyboard move keeps relative travel and scale, then cycles across independently sized displays', (t) => {
+  const third = { id: 78, scaleFactor: 1.5, workArea: { x: 1440, y: -60, width: 1710, height: 1020 } };
+  const { send, panel, bounds, availability } = windowTest(t, [retina, external, third]);
+  send('screen-move-available');
+  assert.deepEqual(availability, [[true]]);
+  send('smaller');
+  // Leave one quarter of the available horizontal travel and half the vertical.
+  panel.setBounds({ x: 273, y: 161, width: 349, height: 578 });
+  send('next-screen');
+  assert.deepEqual(bounds(), { x: -2007, y: 166, width: 349, height: 578 });
+  send('next-screen');
+  assert.deepEqual(bounds(), { x: 1780, y: 161, width: 349, height: 578 });
+  send('next-screen');
+  assert.deepEqual(bounds(), { x: 273, y: 161, width: 349, height: 578 });
+  assert.deepEqual(availability, [[true]]);
+});
+
+test('display availability is boolean-only, responds to hotplug and rechecks each request', (t) => {
+  const areas = [retina];
+  const r = windowTest(t, areas);
+  const start = r.bounds();
+  r.send('screen-move-available');
+  r.send('next-screen');
+  assert.deepEqual(r.bounds(), start);
+  areas.push(external);
+  screen.emit('display-added');
+  assert.deepEqual(r.availability, [[false], [true]]);
+  r.send('next-screen', { senderFrame: {} });
+  assert.deepEqual(r.bounds(), start);
+  r.send('next-screen');
+  assert.ok(r.bounds().x < 0);
+  areas.pop();
+  r.send('next-screen');
+  screen.emit('display-removed');
+  assert.equal(r.bounds().x, 0);
+  assert.deepEqual(r.availability, [[false], [true], [false]]);
+  r.panel.emit('closed');
+  areas.push(external);
+  screen.emit('display-added');
+  assert.equal(r.availability.length, 3);
+});
+
+test('a keyboard move never interrupts dragging or recalls a hidden display, and fits small work areas', (t) => {
+  const small = { id: 32, scaleFactor: 1.25, workArea: { x: 1440, y: 40, width: 380, height: 570 } };
+  const { send, bounds } = windowTest(t, [retina, small]);
+  const start = bounds();
+  send('grab');
+  send('next-screen');
+  assert.deepEqual(bounds(), start);
+  send('drop');
+  send('hide');
+  send('next-screen');
+  assert.deepEqual(bounds(), start);
+  send('recall');
+  send('next-screen');
+  assert.deepEqual(bounds(), small.workArea);
+  send('next-screen');
+  assert.deepEqual(bounds(), { x: 515, y: 110, width: 410, height: 680 });
 });

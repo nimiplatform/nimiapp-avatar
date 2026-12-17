@@ -1,5 +1,5 @@
 import { BrowserWindow, ipcMain, powerMonitor, screen } from 'electron';
-import { adjacentScale, companionBounds, type WindowScale } from './placement.ts';
+import { adjacentScale, companionBounds, moveBetweenWorkAreas, type WindowScale } from './placement.ts';
 
 export function attachPanel(panel: BrowserWindow, trusted: (url: string) => boolean) {
   let scale: WindowScale = 1;
@@ -55,9 +55,25 @@ export function attachPanel(panel: BrowserWindow, trusted: (url: string) => bool
     fit();
     publish();
   };
+  function publishScreenMove() {
+    if (!panel.isDestroyed())
+      panel.webContents.send('avatar:can-move-screen', screen.getAllDisplays().length > 1);
+  }
   function displayRemoved() {
     dragging = undefined;
     fit();
+    publishScreenMove();
+  }
+  function nextScreen() {
+    if (dragging || !visible()) return;
+    const displays = screen.getAllDisplays();
+    if (displays.length < 2) return;
+    const bounds = panel.getBounds();
+    const current = screen.getDisplayMatching(bounds);
+    const index = displays.findIndex((display) => display.id === current.id);
+    if (index < 0) return;
+    const next = displays[(index + 1) % displays.length];
+    panel.setBounds(moveBetweenWorkAreas(bounds, current.workArea, next.workArea, scale));
   }
   function move() {
     if (!dragging) return;
@@ -94,6 +110,12 @@ export function attachPanel(panel: BrowserWindow, trusted: (url: string) => bool
         panel.showInactive();
         publish();
         break;
+      case 'screen-move-available':
+        publishScreenMove();
+        break;
+      case 'next-screen':
+        nextScreen();
+        break;
       case 'pin':
         panel.setAlwaysOnTop(true);
         break;
@@ -129,6 +151,7 @@ export function attachPanel(panel: BrowserWindow, trusted: (url: string) => bool
   panel.on('minimize', publish);
   panel.on('restore', publish);
   panel.on('blur', end);
+  screen.on('display-added', publishScreenMove);
   screen.on('display-removed', displayRemoved);
   screen.on('display-metrics-changed', fit);
   powerMonitor.on('suspend', suspend);
@@ -137,6 +160,7 @@ export function attachPanel(panel: BrowserWindow, trusted: (url: string) => bool
   powerMonitor.on('unlock-screen', unlock);
   panel.once('closed', () => {
     ipcMain.off('avatar:panel', command);
+    screen.off('display-added', publishScreenMove);
     screen.off('display-removed', displayRemoved);
     screen.off('display-metrics-changed', fit);
     powerMonitor.off('suspend', suspend);

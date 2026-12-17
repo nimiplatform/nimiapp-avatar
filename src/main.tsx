@@ -16,6 +16,7 @@ import {
   Hand,
   Mic,
   Minus,
+  Monitor,
   Moon,
   Phone,
   PhoneOff,
@@ -53,6 +54,9 @@ const pick = (files: FileList | null) => {
 
 function Panel({ view }: { view: View }) {
   const [more, setMore] = useState(false);
+  const [canMoveScreen, setCanMoveScreen] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => native.observeScreenMove(setCanMoveScreen), []);
   const [pinned, setPinned] = useState(true);
   const [smile, setSmile] = useState(false);
   const [portrait, setPortrait] = useState(false);
@@ -185,7 +189,13 @@ function Panel({ view }: { view: View }) {
         <button aria-label="隐藏窗口" title="隐藏窗口" onClick={hide}>
           <EyeOff />
         </button>
-        <button aria-expanded={more} aria-label="更多操作" title="更多操作" onClick={() => setMore(!more)}>
+        <button
+          ref={menuButton}
+          aria-expanded={more}
+          aria-label="更多操作"
+          title="更多操作"
+          onClick={() => setMore(!more)}
+        >
           {more ? <ChevronDown /> : <Ellipsis />}
         </button>
       </div>
@@ -209,6 +219,18 @@ function Panel({ view }: { view: View }) {
               置顶
             </button>
           </div>
+          {canMoveScreen && (
+            <button
+              onClick={() => {
+                native.control('next-screen');
+                setMore(false);
+                menuButton.current?.focus();
+              }}
+            >
+              <Monitor />
+              移到下一块屏幕
+            </button>
+          )}
           {active && (
             <button
               aria-pressed={portrait}

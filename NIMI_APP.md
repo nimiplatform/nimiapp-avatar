@@ -2,7 +2,7 @@
 
 Select a partner in Nimi Home or Zhiyu and choose Nimi Avatar for the desktop. Review which character files will be shared before confirming. This window shows one AI partner at a time.
 
-Drag the character to move it. Click it to play a listening motion when available. In the menu, adjust size, keep the window above others, mute this window or ask the partner to stay quiet across display apps. Hiding stops capture and playback. Reopen from Home to recall the selected partner.
+Drag the character to move it. On a multi-display desktop, choose **移到下一块屏幕** in the menu to move the window to the next display. Click it to play a listening motion when available. In the menu, adjust size, keep the window above others, mute this window or ask the partner to stay quiet across display apps. Hiding stops capture and playback. Reopen from Home to recall the selected partner.
 
 Type a message or choose Record, then finish to transcribe and send. Cancel discards unfinished input. To transcribe a recording up to 6 MiB, choose 转写录音文件 in the menu. Review the draft and send it when ready. Speech, transcription and AI replies can use cloud services and incur charges. An explicit read-aloud request applies only to this window. Check an uncertain send before trying to continue it.
 

@@ -17,8 +17,10 @@ declare global {
           | 'unpin'
           | 'larger'
           | 'smaller'
+          | 'next-screen'
           | 'quit',
       ): void;
+      observeScreenMove(listener: (available: boolean) => void): () => void;
       observe(listener: (visible: boolean, cursor?: { x: number; y: number }) => void): () => void;
     };
   }
