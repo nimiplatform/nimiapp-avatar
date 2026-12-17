@@ -13,9 +13,62 @@ function nativeClient(client: NimiAppRuntimeClient): client is NimiLocalAppClien
   return 'agentRealtime' in client;
 }
 
+export function callStatus(
+  state: NimiAgentRealtimeSessionState,
+  caption: string,
+  remainingSeconds?: number,
+) {
+  if (state.lifecycle === 'closing') {
+    return remainingSeconds === 0 ? '时间已到，正在确认通话结束…' : '正在确认通话结束…';
+  }
+  const code = state.error?.reasonCode;
+  let issue = state.error?.message;
+  if (code === 'KIT_AGENT_REALTIME_MICROPHONE_DEVICE_LOST')
+    issue = '麦克风已断开，本次收音未提交。请检查设备后重新通话。';
+  if (code === 'KIT_AGENT_REALTIME_CAPTURE_OVERRUN') issue = '收音处理跟不上，本次收音未提交。请重新通话。';
+  if (code === 'KIT_AGENT_REALTIME_INPUT_BLOCKED' && state.lifecycle === 'failed')
+    issue = '通话无法接收更多语音，本次收音未提交。';
+  if (state.closeUnconfirmed) {
+    return '未确认通话已结束，可能仍在计费。请重试关闭，或在 Nimi Home 停止此应用。';
+  }
+  if (issue) return issue;
+  if (state.lifecycle === 'closed') return '通话已结束';
+  if (state.lifecycle === 'idle' || state.lifecycle === 'opening') return '正在连接…';
+  return caption || (state.capture === 'active' ? '正在收音…' : '实时通话');
+}
+
 export class Call {
   #session: NimiAgentRealtimeSession;
   #retired = false;
+  #deadline = Infinity;
+  #tick?: ReturnType<typeof setTimeout>;
+
+  get state() {
+    return this.#session.getState();
+  }
+
+  get retired() {
+    return this.#retired;
+  }
+
+  get #active() {
+    return !this.#retired && performance.now() < this.#deadline;
+  }
+
+  // The deadline belongs to this call, including time waiting for Open.
+  // Recompute from the clock so a delayed tick cannot extend the next interval.
+  countDown(deadline: number, update: (remainingSeconds: number) => void) {
+    this.#deadline = deadline;
+    const tick = () => {
+      if (this.#retired) return;
+      const remaining = Math.max(0, deadline - performance.now());
+      const seconds = Math.ceil(remaining / 1000);
+      update(seconds);
+      if (seconds > 0 && !this.#retired)
+        this.#tick = setTimeout(tick, Math.ceil(remaining - (seconds - 1) * 1000));
+    };
+    tick();
+  }
 
   constructor(
     client: NimiAppRuntimeClient,
@@ -66,7 +119,11 @@ export class Call {
       turnDetection: 'manual',
       host: { microphone, playback: voice.realtime() },
     });
-    this.#session.subscribeState(change);
+    this.#session.subscribeState((state) => {
+      if (state.lifecycle === 'closed' || state.lifecycle === 'failed' || state.lifecycle === 'closing')
+        clearTimeout(this.#tick);
+      change(state);
+    });
     const partial = new Map<string, string>();
     this.#session.subscribeEvents((event) => {
       if (this.#retired) return;
@@ -81,19 +138,34 @@ export class Call {
   }
 
   async start() {
+    if (!this.#active) return;
     await this.#session.open();
-    if (!this.#retired) await this.#session.requestCapture();
+    if (this.#active) await this.#session.requestCapture();
   }
-  async speak() {
-    if (this.#retired) return;
-    if (this.#session.getState().capture === 'active') await this.#session.stopCapture();
-    else await this.#session.requestCapture();
+  // Only the issuing call can surface an input failure. A late reply
+  // after hangup must not report an error on its replacement.
+  async #runControl(operation: () => Promise<unknown>) {
+    if (!this.#active) return;
+    try {
+      await operation();
+    } catch (error) {
+      if (!this.#retired) throw error;
+    }
   }
-  async interrupt(outputTrackId: string) {
-    if (!this.#retired) await this.#session.interruptOutput({ outputTrackId, interruptAgentTurn: true });
+
+  speak() {
+    return this.#runControl(() =>
+      this.state.capture === 'active' ? this.#session.stopCapture() : this.#session.requestCapture(),
+    );
+  }
+  interrupt(outputTrackId: string) {
+    return this.#runControl(() =>
+      this.#session.interruptOutput({ outputTrackId, interruptAgentTurn: true }),
+    );
   }
   async close() {
     this.#retired = true;
+    clearTimeout(this.#tick);
     await this.#session.close();
   }
 }

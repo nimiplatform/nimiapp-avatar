@@ -10,6 +10,8 @@ Type a message or choose Record, then finish to transcribe and send. Cancel disc
 
 In Nimi Home, open the partner’s model settings and choose a real-time voice model that supports manual turn control. Models that only support continuous conversation cannot start a partner call. Microphone access is requested after the call opens. If the model is incompatible, your draft stays in the composer and you can keep typing.
 
+To limit a single call, check **本次通话最多 10 秒** before confirming. The ten seconds include connection time. At the limit, the app stops local audio and requests that the call end. It discards any speech you have not submitted. The next call starts with this option unchecked. If the service has not confirmed closure, retry closing the call or stop the app in Home. The provider determines actual charges.
+
 ## Your files and privacy
 
 Nimi Runtime stores partner conversations and the selected work. Unsent text and pending message receipts stay in this app's Nimi-managed storage. The app reads model and audio bytes for the selected display. Revoking access stops future reads. A recipient can already have received those bytes.

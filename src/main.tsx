@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import { Companion, emptyView, type View } from './session.ts';
+import { callStatus } from './call.ts';
 import { bindPointer } from './native.ts';
 import './style.css';
 
@@ -56,6 +57,7 @@ function Panel({ view }: { view: View }) {
   const [portrait, setPortrait] = useState(false);
   const [confirm, setConfirm] = useState<'call' | { messageId: string } | null>(null);
   const [history, setHistory] = useState(false);
+  const limitChoice = useRef<HTMLInputElement>(null);
   const tray = useRef<HTMLElement>(null);
   const meter = useRef<HTMLProgressElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -430,9 +432,20 @@ function Panel({ view }: { view: View }) {
               {confirm && (
                 <div className="notice">
                   <p>
-                    {confirm === 'call' ? '开麦并建立实时通话' : '仅在此窗口朗读最近一条回复'}
+                    {confirm === 'call' ? '连接后开启麦克风' : '仅在此窗口朗读最近一条回复'}
                     ，可能通过云端处理并计费。{display.quiet ? '这次操作不会解除安静偏好。' : ''}
                   </p>
+                  {confirm === 'call' && (
+                    <>
+                      <label className="call-limit">
+                        <input ref={limitChoice} type="checkbox" defaultChecked={false} />
+                        本次通话最多 10 秒（含连接）
+                      </label>
+                      <small>
+                        限时从确认开始。到时自动挂断，未点「说完提交」的语音将丢弃。实际费用以服务方为准。
+                      </small>
+                    </>
+                  )}
                   <div className="row">
                     <button onClick={() => setConfirm(null)}>取消</button>
                     <button
@@ -444,7 +457,7 @@ function Panel({ view }: { view: View }) {
                         (confirm !== 'call' && confirm.messageId !== latest?.messageId)
                       }
                       onClick={() => {
-                        if (confirm === 'call') run(companion.beginCall());
+                        if (confirm === 'call') run(companion.beginCall(limitChoice.current?.checked));
                         else run(companion.read(confirm.messageId));
                         setConfirm(null);
                       }}
@@ -457,13 +470,12 @@ function Panel({ view }: { view: View }) {
               )}
               {call ? (
                 <>
-                  <p>
-                    {call.closeUnconfirmed
-                      ? '未确认通话结束，请重试关闭'
-                      : call.error?.message ||
-                        view.caption ||
-                        (call.capture === 'active' ? '正在收音…' : '实时通话')}
-                  </p>
+                  {view.remainingSeconds !== undefined &&
+                    view.remainingSeconds > 0 &&
+                    call.lifecycle !== 'closing' && (
+                      <strong role="timer">距自动挂断还有 {view.remainingSeconds} 秒</strong>
+                    )}
+                  <p>{callStatus(call, view.caption, view.remainingSeconds)}</p>
                   <div className="row">
                     {call.lifecycle === 'ready' && (
                       <button
@@ -479,9 +491,18 @@ function Panel({ view }: { view: View }) {
                         打断
                       </button>
                     ))}
-                    <button onClick={() => run(companion.closeCall())}>
+                    <button
+                      disabled={call.lifecycle === 'closing'}
+                      onClick={() => run(companion.closeCall())}
+                    >
                       <PhoneOff />
-                      {call.closeUnconfirmed ? '重试关闭' : '挂断'}
+                      {call.lifecycle === 'closing'
+                        ? '正在挂断'
+                        : call.closeUnconfirmed
+                          ? '重试关闭'
+                          : call.lifecycle === 'failed' || call.lifecycle === 'closed'
+                            ? '返回对话'
+                            : '挂断'}
                     </button>
                   </div>
                 </>
@@ -511,7 +532,7 @@ function Panel({ view }: { view: View }) {
                   </div>
                   <small>转写和对话可能由云端处理并计费。取消无法撤销已提交的任务。</small>
                 </>
-              ) : (
+              ) : confirm === 'call' ? null : (
                 <>
                   <form
                     onSubmit={(event) => {

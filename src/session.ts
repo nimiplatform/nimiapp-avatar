@@ -23,6 +23,7 @@ export interface View {
   reading?: string;
   recording: Recording;
   call?: NimiAgentRealtimeSessionState;
+  remainingSeconds?: number;
   caption: string;
   hasMotion: boolean;
 }
@@ -431,9 +432,10 @@ export class Companion {
     });
   }
 
-  async beginCall() {
+  async beginCall(limitToTenSeconds = false) {
     const { display, visible, muted } = this.#view;
     if (!display || !this.#scope || !visible || muted || this.call) return;
+    const deadline = limitToTenSeconds ? performance.now() + 10000 : undefined;
     this.dismiss();
     this.#audio.stop();
     const { agentHandle, conversationAnchorId } = display;
@@ -443,30 +445,46 @@ export class Companion {
       { agentHandle, conversationAnchorId },
       this.#audio,
       (state) => {
-        if (!lease?.signal.aborted && this.call === call) this.#set({ call: state });
+        if (lease?.signal.aborted || this.call !== call) return;
+        if (state.lifecycle === 'closing') this.#audio.stop();
+        const terminal = state.lifecycle === 'closed' || state.lifecycle === 'failed';
+        this.#set({ call: state, ...(terminal ? { remainingSeconds: undefined } : {}) });
       },
       (caption) => {
         if (!lease?.signal.aborted && this.call === call && this.#view.visible) this.#set({ caption });
       },
     );
     this.call = call;
+    this.#set({ call: call.state, remainingSeconds: undefined });
+    if (deadline !== undefined) {
+      call.countDown(deadline, (remainingSeconds) => {
+        if (this.call !== call || lease?.signal.aborted) return;
+        this.#set({ remainingSeconds });
+        if (remainingSeconds === 0)
+          void this.closeCall().catch((error) => {
+            if (this.call === call && !lease?.signal.aborted && !call.state.closeUnconfirmed)
+              this.report(error);
+          });
+      });
+    }
     try {
       await this.#visibility();
       if (this.call === call && this.#view.visible) await call.start();
     } catch (error) {
-      if (this.call === call) await this.closeCall();
-      throw error;
+      // A manual stop or timeout already owns late Open and its Close.
+      if (this.call !== call || call.retired || lease?.signal.aborted) return;
+      await this.closeCall();
+      if (!lease?.signal.aborted) throw error;
     }
   }
 
   async closeCall() {
     const call = this.call;
     if (!call) return;
-    this.#audio.stop();
     await call.close();
     if (this.call === call) {
       this.call = undefined;
-      this.#set({ call: undefined, caption: '' });
+      this.#set({ call: undefined, caption: '', remainingSeconds: undefined });
       await this.#visibility();
     }
   }

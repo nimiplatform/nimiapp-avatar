@@ -324,7 +324,32 @@ form {
 form button {
   border-radius: 50%;
 }
-input {
+.call-limit {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 0 4px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.call-limit input {
+  flex: none;
+  margin: 0;
+  width: 18px;
+  height: 18px;
+  accent-color: #6a43c5;
+}
+.call-limit + small {
+  text-align: start;
+  margin-bottom: 6px;
+}
+[role='timer'] {
+  display: block;
+  color: #5b397f;
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 6px;
+}
+form input {
   border: 0;
   border-radius: 16px;
   min-width: 0;
