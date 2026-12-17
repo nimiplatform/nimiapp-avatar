@@ -116,29 +116,29 @@ test('real-time interruption names the original output and retries a failed clos
   assert.equal(appendInput.mock.callCount(), 0);
 });
 
-test('an unsupported option after successful admission is not attributed to manual turns', async (t) => {
-  const issue = Object.assign(Error('ai-media-option-unsupported'), {
-    reasonCode: 'ai-media-option-unsupported',
+for (const reason of ['ai-provider-unavailable', 'ai-media-option-unsupported']) {
+  test(`after admission, ${reason} keeps the original subscription error`, async (t) => {
+    const issue = Object.assign(Error(reason), { reasonCode: reason });
+    const appendInput = t.mock.fn();
+    const session = {
+      open: async () => opened,
+      subscribe: async () => {
+        throw issue;
+      },
+      appendInput,
+      close: async () => closed,
+    };
+    const call = new Call(
+      { agentRealtime: session },
+      scope,
+      new VoiceOutput(() => {}),
+      () => {},
+      () => {},
+    );
+    await assert.rejects(call.start(), { message: reason });
+    assert.equal(appendInput.mock.callCount(), 0);
   });
-  const appendInput = t.mock.fn();
-  const session = {
-    open: async () => opened,
-    subscribe: async () => {
-      throw issue;
-    },
-    appendInput,
-    close: async () => closed,
-  };
-  const call = new Call(
-    { agentRealtime: session },
-    scope,
-    new VoiceOutput(() => {}),
-    () => {},
-    () => {},
-  );
-  await assert.rejects(call.start(), { message: 'ai-media-option-unsupported' });
-  assert.equal(appendInput.mock.callCount(), 0);
-});
+}
 
 test('manual admission preserves the original reason and ignores unrelated structured failures', async () => {
   const startWith = async (issue) => {
@@ -168,6 +168,17 @@ test('manual admission preserves the original reason and ignores unrelated struc
     },
   );
   await assert.rejects(startWith(Error('ai-media-option-unsupported')), { message: /手动轮次/ });
+  await assert.rejects(
+    startWith(Object.assign(Error('upstream issue'), { reasonCode: 'AI_PROVIDER_UNAVAILABLE' })),
+    {
+      reasonCode: 'AI_PROVIDER_UNAVAILABLE',
+      message: /服务暂不可用.*未开始收音/,
+      retryable: false,
+    },
+  );
+  await assert.rejects(startWith(Error('ai-provider-unavailable')), {
+    message: /服务暂不可用.*未开始收音/,
+  });
   await assert.rejects(
     startWith(
       Object.assign(Error('ai-media-option-unsupported'), { reasonCode: 'local-app-access-denied' }),

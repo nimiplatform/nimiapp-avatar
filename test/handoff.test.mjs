@@ -581,3 +581,41 @@ test('a delayed manual submission failure never appears on the next unlimited ca
   assert.equal(r.state().remainingSeconds, undefined);
   await r.companion.closeCall();
 });
+
+test('provider unavailable before capture preserves the draft, cancels the deadline and does not retry', async (t) => {
+  const r = timedConversation(t);
+  await turn();
+  const admission = Promise.withResolvers();
+  r.realtime.open.mock.mockImplementationOnce(() => admission.promise);
+  const original = '留在输入框';
+  r.companion.chat.edit(original);
+  const opening = r.companion.beginCall(true).catch(r.companion.report);
+  await turn();
+  await r.advance(4602);
+  assert.equal(r.state().call.lifecycle, 'opening');
+  await r.advance(3176);
+  admission.reject(
+    Object.assign(Error('ai-provider-unavailable'), {
+      reasonCode: 'ai-provider-unavailable',
+      retryable: true,
+    }),
+  );
+  await opening;
+  const view = r.state();
+  assert.match(view.error, /服务暂不可用/);
+  assert.match(view.error, /未开始收音/);
+  assert.match(view.error, /Nimi Home.*连接.*模型/);
+  assert.doesNotMatch(view.error, /手动轮次|ai-provider-unavailable|限流/);
+  assert.equal(view.call, undefined);
+  assert.equal(view.remainingSeconds, undefined);
+  assert.ok(r.callStates.every((state) => state.capture === 'idle'));
+  assert.equal(r.devices.getUserMedia.mock.callCount(), 0);
+  await r.advance(12000);
+  assert.equal(r.state().chat.text, original);
+  assert.equal(r.state().chat.pending, null);
+  assert.equal(r.state().error, view.error);
+  assert.equal(r.realtime.open.mock.callCount(), 1);
+  assert.equal(r.realtime.subscribe.mock.callCount(), 0);
+  assert.equal(r.realtime.appendInput.mock.callCount(), 0);
+  assert.equal(r.realtime.close.mock.callCount(), 0);
+});

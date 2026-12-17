@@ -83,26 +83,31 @@ export class Call {
       ...scope,
       agentRealtime: {
         ...client.agentRealtime,
-        // Translate admission only. The same reason on an established session
-        // or a different media operation does not identify a turn-mode issue.
+        // Only a rejected Open guarantees that this call has not started capture.
         open: async (request) => {
           try {
             return await client.agentRealtime.open(request);
           } catch (cause) {
             const fields = extractNimiErrorFields(cause);
             const reason = fields.reasonCode || fields.code || fields.message;
-            if (
-              request.turnDetection !== 'manual' ||
-              (reason !== 'ai-media-option-unsupported' &&
-                reason !== ReasonCode.AI_MEDIA_OPTION_UNSUPPORTED)
+            let message: string;
+            if (reason === 'ai-provider-unavailable' || reason === ReasonCode.AI_PROVIDER_UNAVAILABLE) {
+              message =
+                '实时语音服务暂不可用，未开始收音。请先在 Nimi Home 检查连接和所选实时语音模型是否可用。';
+            } else if (
+              request.turnDetection === 'manual' &&
+              (reason === 'ai-media-option-unsupported' ||
+                reason === ReasonCode.AI_MEDIA_OPTION_UNSUPPORTED)
             ) {
+              message =
+                '当前模型不支持伙伴通话所需的轮次控制。请在 Nimi Home 的伙伴模型设置中选择支持手动轮次的实时语音模型。';
+            } else {
               throw cause;
             }
             throw createNimiError({
               ...fields,
               reasonCode: reason,
-              message:
-                '当前模型不支持伙伴通话所需的轮次控制。请在 Nimi Home 的伙伴模型设置中选择支持手动轮次的实时语音模型。',
+              message,
               retryable: false,
               cause,
             });
