@@ -12,6 +12,8 @@ In Nimi Home, open the partner’s model settings and choose a real-time voice m
 
 Choose no limit, 10 seconds or 45 seconds for this call. Confirm to connect. Audio capture and streaming begin when the call opens. Choose **说完提交** to submit your turn. After the reply finishes or you interrupt it, choose **开始说话** to start another turn. Once generation finishes, **停止播放** stops the remaining audio.
 
+Reply text may arrive before the audio. Scroll through long replies or use **回到开头** and **查看最新** to jump to the start or end. Playback can continue after generation finishes.
+
 The timer starts at confirmation and includes connection time. The app hangs up at the limit without submitting unfinished speech. The next call defaults to no limit. If the service has not confirmed closure, retry closing the call or stop the app in Home. The provider determines actual charges.
 
 ## Your files and privacy

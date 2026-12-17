@@ -886,18 +886,18 @@ test('45 seconds includes connection, submits exactly once, drains PCM and admit
     text: '第一轮',
     final: true,
   });
-  assert.equal(r.state().caption, '我 · 第一轮');
+  assert.deepEqual(r.state().call.caption, { role: 'user', text: '第一轮' });
   await r.emit(r.track('one', 'active'));
   assert.match(r.status(), /正在回复/);
   assert.equal(r.state().playing, false);
   await r.emit(r.text('one', '这'), r.text('one', '里'), r.frame('one'), r.frame('one', '2'));
   assert.match(r.status(), /正在播放/);
-  assert.equal(r.state().caption, '这里');
+  assert.equal(r.state().call.caption.text, '这里');
   const mouth = r.first.mount.mock.calls[0].arguments[1];
   assert.ok(mouth() > 0);
   await r.emit(r.track('one', 'completed'), { type: 'terminal', reasonCode: 'ACTION_EXECUTED' });
   assert.equal(r.action(), undefined);
-  assert.match(r.status(), /正在播放/);
+  assert.match(r.status(), /已生成.*本机仍在播放/);
   await call.startSpeaking();
   r.sources[0].onended();
   await turn();
@@ -911,7 +911,7 @@ test('45 seconds includes connection, submits exactly once, drains PCM and admit
   assert.equal(r.devices.getUserMedia.mock.callCount(), 1);
   await Promise.all([call.startSpeaking(), call.startSpeaking()]);
   assert.equal(r.devices.getUserMedia.mock.callCount(), 2);
-  assert.equal(r.state().caption, '');
+  assert.equal(r.state().call?.caption, undefined);
   assert.equal(r.action(), 'submit');
   await r.emit(r.text('one', '迟到的字幕'), {
     type: 'transcript',
@@ -920,7 +920,7 @@ test('45 seconds includes connection, submits exactly once, drains PCM and admit
     text: '旧转写',
     final: true,
   });
-  assert.equal(r.state().caption, '');
+  assert.equal(r.state().call?.caption, undefined);
   await r.speakFrame();
   const second = r.realtime.appendInput.mock.calls[2].arguments[0].input;
   assert.notEqual(first.utteranceId, second.utteranceId);
@@ -930,7 +930,7 @@ test('45 seconds includes connection, submits exactly once, drains PCM and admit
   assert.equal(r.realtime.appendInput.mock.callCount(), 4);
   assert.equal(r.realtime.open.mock.callCount(), 1);
   await r.emit(r.track('two', 'active'), r.text('two', '第二次', true), r.frame('two'));
-  assert.equal(r.state().caption, '第二次');
+  assert.equal(r.state().call.caption.text, '第二次');
   assert.ok(mouth() > 0);
   await r.advance(40799);
   assert.equal(r.state().remainingSeconds, 1);
@@ -939,7 +939,7 @@ test('45 seconds includes connection, submits exactly once, drains PCM and admit
   assert.equal(r.playbackStop.mock.callCount(), 1);
   assert.equal(mouth(), 0);
   assert.equal(r.state().call, undefined);
-  assert.equal(r.state().caption, '');
+  assert.equal(r.state().call?.caption, undefined);
   await call.startSpeaking();
   assert.equal(r.devices.getUserMedia.mock.callCount(), 2);
 });
@@ -1111,4 +1111,80 @@ test('hiding the window discards a later utterance without resubmission', async 
   assert.equal(r.realtime.open.mock.callCount(), 1);
   assert.equal(r.devices.getUserMedia.mock.callCount(), 2);
   assert.equal(r.realtime.close.mock.callCount(), 1);
+});
+
+test('one voice reply keeps ordered paragraphs across tracks and only a matching final replaces its draft', async (t) => {
+  const r = voiceConversation(t);
+  await turn();
+  await r.companion.beginCall(45);
+  const call = r.companion.call;
+  await call.submit();
+  const part = (event) => ({ ...event, requestId: 'reply-1' });
+  const caption = () => r.state().call.caption;
+  await r.emit(
+    part(r.track('a', 'active')),
+    part(r.frame('a')),
+    part(r.text('a', '开始')),
+    part(r.text('a', '准备')),
+  );
+  assert.deepEqual(caption(), { role: 'assistant', text: '开始准备' });
+  assert.match(r.status(), /正在播放.*先于声音/);
+  await r.emit(
+    part(r.track('b', 'active')),
+    part(r.text('b', '然后继续')),
+    part(r.text('a', '第一段。', true)),
+  );
+  assert.equal(caption().text, '第一段。\n\n然后继续');
+  await r.emit(
+    part(r.text('a', '迟到的增量')),
+    r.text('b', '其他请求的结尾', true),
+    part(r.text('b', '第二段。', true)),
+  );
+  assert.equal(caption().text, '第一段。\n\n第二段。');
+  await r.emit(part(r.track('a', 'completed')), part(r.track('b', 'completed')), {
+    type: 'terminal',
+    reasonCode: 'ACTION_EXECUTED',
+  });
+  assert.match(r.status(), /已生成.*本机仍在播放/);
+  await r.emit(part(r.text('a', '轨结束后的迟到文字', true)));
+  assert.equal(caption().text, '第一段。\n\n第二段。');
+  assert.equal(r.action(), undefined);
+  await call.interrupt('a');
+  assert.match(r.status(), /已停止播放/);
+  assert.equal(caption().text, '第一段。\n\n第二段。');
+  await call.startSpeaking();
+  assert.equal(caption(), undefined);
+  await call.submit();
+  await r.emit(
+    part(r.text('unknown', '上一轮的迟到轨', true)),
+    r.track('c', 'active'),
+    r.text('c', '新回复', true),
+  );
+  assert.equal(caption().text, '新回复');
+});
+
+test('late text and terminal while interrupt is pending cannot reopen or complete an interrupted reply', async (t) => {
+  const r = voiceConversation(t);
+  await turn();
+  await r.companion.beginCall(45);
+  const call = r.companion.call;
+  await call.submit();
+  await r.emit(r.track('a', 'active'), r.text('a', '中断前的片段'), r.frame('a'));
+  const ack = Promise.withResolvers();
+  r.realtime.interruptOutput.mock.mockImplementationOnce(() => ack.promise);
+  const stop = call.interrupt('a');
+  await r.emit(r.text('a', '迟到的全文', true), r.track('a', 'interrupted'), {
+    type: 'terminal',
+    reasonCode: 'ACTION_EXECUTED',
+  });
+  assert.match(r.status(), /正在打断/);
+  assert.equal(r.action(), undefined);
+  assert.equal(r.state().call.caption.text, '中断前的片段');
+  ack.resolve(r.accepted);
+  await stop;
+  await r.emit(r.text('a', '迟到的全文', true));
+  assert.equal(r.state().call.caption.text, '中断前的片段');
+  assert.match(r.status(), /已打断/);
+  await call.startSpeaking();
+  assert.equal(r.state().call.caption, undefined);
 });

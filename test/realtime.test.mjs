@@ -39,7 +39,6 @@ test('closing a pending call releases its eventual scope without opening the mic
     scope,
     new VoiceOutput(() => {}),
     () => {},
-    () => {},
   );
   const start = call.start().catch((error) => error);
   const stop = call.close();
@@ -91,13 +90,7 @@ for (const [issue, reason, guidance] of [
       appendInput,
       close: async () => closed,
     };
-    const call = new Call(
-      { agentRealtime: session },
-      scope,
-      new VoiceOutput(() => {}),
-      () => {},
-      () => {},
-    );
+    const call = new Call({ agentRealtime: session }, scope, new VoiceOutput(() => {}), () => {});
     await assert.rejects(call.start(), (error) => {
       assert.equal(error.reasonCode, reason);
       assert.match(error.message, guidance);
@@ -123,7 +116,6 @@ test('manual admission preserves the original reason and ignores unrelated struc
       },
       scope,
       new VoiceOutput(() => {}),
-      () => {},
       () => {},
     );
     return call.start();

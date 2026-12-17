@@ -59,7 +59,8 @@ function Panel({ view }: { view: View }) {
   const [confirm, setConfirm] = useState<'call' | { messageId: string } | null>(null);
   const [history, setHistory] = useState(false);
   const [limit, setLimit] = useState<CallLimit>(0);
-  const liveCaption = useRef<HTMLParagraphElement>(null);
+  const liveCaption = useRef<HTMLDivElement>(null);
+  const [captionOverflow, setCaptionOverflow] = useState(false);
   const tray = useRef<HTMLElement>(null);
   const meter = useRef<HTMLProgressElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -128,10 +129,17 @@ function Panel({ view }: { view: View }) {
     return () => window.clearInterval(timer);
   }, [view.playing, !!call]);
 
+  // Agent text has no cue times. Appending it must not advance the reader
+  // ahead of the audio or override a manually chosen reading position.
   useLayoutEffect(() => {
     const pane = liveCaption.current;
-    if (pane) pane.scrollTop = pane.scrollHeight;
-  }, [view.caption]);
+    if (!pane) return;
+    const measure = () => setCaptionOverflow(pane.scrollHeight > pane.clientHeight);
+    const resize = new ResizeObserver(measure);
+    resize.observe(pane);
+    measure();
+    return () => resize.disconnect();
+  }, [call?.caption]);
 
   const open = () => picker.current?.click();
   const button = (
@@ -492,10 +500,41 @@ function Panel({ view }: { view: View }) {
                       <strong role="timer">距自动挂断还有 {view.remainingSeconds} 秒</strong>
                     )}
                   <p role="status">{callStatus(call, view.playing, view.remainingSeconds)}</p>
-                  {view.caption && (
-                    <p ref={liveCaption} className="live-caption">
-                      {view.caption}
-                    </p>
+                  {call.caption && (
+                    <div key={call.caption.role}>
+                      <div className="caption-nav">
+                        <span>{call.caption.role === 'user' ? '我的语音转写' : '回复文字'}</span>
+                        {captionOverflow && (
+                          <>
+                            <button
+                              onClick={() => {
+                                const pane = liveCaption.current;
+                                if (pane) pane.scrollTop = 0;
+                              }}
+                            >
+                              回到开头
+                            </button>
+                            <button
+                              onClick={() => {
+                                const pane = liveCaption.current;
+                                if (pane) pane.scrollTop = pane.scrollHeight;
+                              }}
+                            >
+                              查看最新
+                            </button>
+                          </>
+                        )}
+                      </div>
+                      <div
+                        ref={liveCaption}
+                        className="live-caption"
+                        role="region"
+                        aria-label={call.caption.role === 'assistant' ? '回复文字' : '我的语音转写'}
+                        tabIndex={captionOverflow ? 0 : undefined}
+                      >
+                        {call.caption.text}
+                      </div>
+                    </div>
                   )}
                   <div className="row">
                     {speech === 'submit' && (

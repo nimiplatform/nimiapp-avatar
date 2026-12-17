@@ -24,7 +24,6 @@ export interface View {
   recording: Recording;
   call?: CallState;
   remainingSeconds?: number;
-  caption: string;
   hasMotion: boolean;
 }
 
@@ -37,7 +36,6 @@ export const emptyView: View = {
   chat: newChat(),
   playing: false,
   recording: 'idle',
-  caption: '',
   hasMotion: false,
 };
 
@@ -399,7 +397,7 @@ export class Companion {
 
   visible = (visible: boolean) => {
     if (visible === this.#view.visible || this.#stopped) return;
-    this.#set({ visible, caption: '' });
+    this.#set({ visible });
     if (!visible) {
       this.stage?.pause();
       this.#appearance?.abort();
@@ -451,9 +449,6 @@ export class Companion {
         const terminal = state.lifecycle === 'closed' || state.lifecycle === 'failed';
         this.#set({ call: state, ...(terminal ? { remainingSeconds: undefined } : {}) });
       },
-      (caption) => {
-        if (!lease?.signal.aborted && this.call === call && this.#view.visible) this.#set({ caption });
-      },
     );
     this.call = call;
     this.#set({ call: call.state, remainingSeconds: undefined });
@@ -485,7 +480,7 @@ export class Companion {
     await call.close();
     if (this.call === call) {
       this.call = undefined;
-      this.#set({ call: undefined, caption: '', remainingSeconds: undefined });
+      this.#set({ call: undefined, remainingSeconds: undefined });
       await this.#visibility();
     }
   }

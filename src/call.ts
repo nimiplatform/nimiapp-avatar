@@ -119,6 +119,7 @@ type TurnState =
 
 export type CallState = NimiAgentRealtimeSessionState & {
   turn: TurnState;
+  caption?: { role: 'user' | 'assistant'; text: string };
   operation?: 'submit' | 'interrupt';
 };
 
@@ -163,8 +164,13 @@ export function callStatus(state: CallState, playing = false, remainingSeconds?:
   if (state.lifecycle === 'degraded' || state.pressure === 'blocked') return '连接不稳定，请稍候。';
   if (state.turn === 'opening') return '正在连接…';
   if (state.capture === 'requesting') return '正在请求麦克风权限…';
-  if (playing) return '正在播放回复';
-  if (state.activeOutputTrackIds.length) return '伙伴正在回复…';
+  if (playing)
+    return state.turn === 'completed' ? '回复已生成，本机仍在播放。' : '正在播放回复，文字可能先于声音。';
+  if (
+    state.activeOutputTrackIds.length ||
+    (state.turn === 'waiting' && state.caption?.role === 'assistant')
+  )
+    return state.turn === 'completed' ? '回复已生成，等待本机播完。' : '伙伴正在回复…';
   if (state.capture === 'active') return '正在收音，点击「说完提交」发送。';
   if (state.turn === 'waiting') return '已提交，等待伙伴回复…';
   if (state.turn === 'interrupted') return '回复已打断，可以继续说话。';
@@ -180,8 +186,10 @@ export class Call {
   #turn: TurnState = 'opening';
   #operation?: CallState['operation'];
   #notify: (state: CallState) => void;
-  #caption: (value: string) => void;
-  #partial = new Map<string, string>();
+  #caption?: CallState['caption'];
+  #request?: string;
+  #previousRequests = new Set<string>();
+  #tracks = new Map<string, { text: string; final: boolean }>();
   #endedTracks = new Set<string>();
   #utterance?: string;
   #issue(cause: unknown) {
@@ -198,7 +206,7 @@ export class Call {
       : state.closeUnconfirmed
         ? callFailure(state.error, 'close')
         : this.#issue(state.error);
-    return { ...state, error, turn: this.#turn, operation: this.#operation };
+    return { ...state, error, turn: this.#turn, operation: this.#operation, caption: this.#caption };
   }
 
   #publish() {
@@ -232,11 +240,9 @@ export class Call {
     scope: LocalAppConversationScope,
     voice: VoiceOutput,
     change: (state: CallState) => void,
-    caption: (value: string) => void,
   ) {
     if (!nativeClient(client)) throw new Error('当前会话没有实时通话权限');
     this.#notify = change;
-    this.#caption = caption;
     const { microphone } = createBrowserAgentRealtimeHostMediaPort();
     this.#session = createNimiAgentRealtimeSession({
       ...scope,
@@ -278,42 +284,54 @@ export class Call {
     });
     this.#session.subscribeEvents((event) => {
       if (!this.#active) return;
-      if (event.type === 'transcript' && this.#utterance === event.utteranceId)
-        caption('我 · ' + event.text);
-      if (event.type === 'text-output' && !this.#endedTracks.has(event.outputTrackId)) {
-        this.#utterance = undefined;
-        const text = event.final ? event.text : (this.#partial.get(event.outputTrackId) ?? '') + event.text;
-        if (event.final) this.#partial.delete(event.outputTrackId);
-        else this.#partial.set(event.outputTrackId, text);
-        caption(text);
+      if (event.type === 'transcript' && this.#utterance === event.utteranceId) {
+        this.#caption = { role: 'user', text: event.text };
+        this.#publish();
+        return;
       }
-      if (
-        event.type === 'output-track' &&
-        event.lifecycle !== 'active' &&
-        !this.#endedTracks.has(event.outputTrackId)
-      ) {
-        this.#finishTrack(event.outputTrackId);
+      if (this.#turn !== 'waiting' || this.#operation === 'interrupt') return;
+      if (event.type === 'terminal') {
+        // A completed turn may still have PCM queued on the device.
         if (
-          event.lifecycle === 'interrupted' &&
-          this.#turn === 'waiting' &&
-          this.#operation !== 'interrupt'
+          event.reasonCode === 'ACTION_EXECUTED' &&
+          ['ready', 'degraded', 'reconnecting'].includes(this.#session.getState().lifecycle)
         ) {
+          this.#turn = 'completed';
+          this.#publish();
+        }
+        return;
+      }
+      if (event.type !== 'text-output' && event.type !== 'output-track' && event.type !== 'audio-frame')
+        return;
+      if (this.#previousRequests.has(event.requestId)) return;
+      this.#request ??= event.requestId;
+      if (event.requestId !== this.#request || this.#endedTracks.has(event.outputTrackId)) return;
+
+      // One reply can span multiple tracks. A final event replaces the text
+      // of that track alone. Preserve track order across tool continuations.
+      let track = this.#tracks.get(event.outputTrackId);
+      if (!track) {
+        track = { text: '', final: false };
+        this.#tracks.set(event.outputTrackId, track);
+      }
+      if (event.type === 'text-output' && !track.final) {
+        this.#utterance = undefined;
+        track.text = event.final ? event.text : track.text + event.text;
+        track.final = event.final;
+        const text = Array.from(this.#tracks.values(), (value) => value.text)
+          .filter(Boolean)
+          .join('\n\n');
+        this.#caption = { role: 'assistant', text };
+        this.#publish();
+      }
+      if (event.type === 'output-track' && event.lifecycle !== 'active') {
+        this.#endedTracks.add(event.outputTrackId);
+        if (event.lifecycle === 'interrupted') {
           this.#turn = 'interrupted';
           this.#publish();
         }
       }
-      if (event.type === 'terminal' && event.reasonCode === 'ACTION_EXECUTED' && this.#turn === 'waiting') {
-        // Generation can finish before queued PCM drains. The Host still
-        // owns any remaining active tracks and the next capture waits.
-        this.#turn = 'completed';
-        this.#publish();
-      }
     });
-  }
-
-  #finishTrack(id: string) {
-    this.#partial.delete(id);
-    this.#endedTracks.add(id);
   }
 
   async start() {
@@ -329,14 +347,17 @@ export class Call {
   async #capture() {
     this.#turn = 'capture';
     this.#utterance = undefined;
-    this.#partial.clear();
+    this.#caption = undefined;
+    if (this.#request) this.#previousRequests.add(this.#request);
+    this.#request = undefined;
+    this.#tracks.clear();
+    this.#endedTracks.clear();
     const result = await this.#session.requestCapture();
     if (this.#active && result.status !== 'started') throw result.error;
   }
 
   async startSpeaking() {
     if (!this.#active || speechAction(this.state) !== 'start') return;
-    this.#caption('');
     try {
       await this.#capture();
     } catch (error) {
@@ -367,7 +388,7 @@ export class Call {
       return;
     const playbackOnly = this.#turn === 'completed';
     this.#operation = 'interrupt';
-    this.#finishTrack(outputTrackId);
+    this.#endedTracks.add(outputTrackId);
     this.#publish();
     try {
       const result = await this.#session.interruptOutput({
@@ -386,6 +407,8 @@ export class Call {
   }
   async close() {
     this.#retired = true;
+    this.#caption = undefined;
+    this.#tracks.clear();
     clearTimeout(this.#tick);
     try {
       await this.#session.close();
