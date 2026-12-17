@@ -31,7 +31,7 @@ import {
 } from 'lucide-react';
 import { Companion, emptyView, type View } from './session.ts';
 import { captionLines, latestReadableId } from './captions.ts';
-import { callStatus } from './call.ts';
+import { callStatus, speechAction, type CallLimit } from './call.ts';
 import { bindPointer } from './native.ts';
 import './style.css';
 
@@ -58,7 +58,8 @@ function Panel({ view }: { view: View }) {
   const [portrait, setPortrait] = useState(false);
   const [confirm, setConfirm] = useState<'call' | { messageId: string } | null>(null);
   const [history, setHistory] = useState(false);
-  const limitChoice = useRef<HTMLInputElement>(null);
+  const [limit, setLimit] = useState<CallLimit>(0);
+  const liveCaption = useRef<HTMLParagraphElement>(null);
   const tray = useRef<HTMLElement>(null);
   const meter = useRef<HTMLProgressElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -67,6 +68,7 @@ function Panel({ view }: { view: View }) {
   const transcript = useRef<HTMLDivElement>(null);
   const { chat, display, preview, recording, call } = view;
   const { projection, pending } = chat;
+  const speech = call && speechAction(call);
   const turn = projection?.state.textTurnId;
   const latest = latestReadableId(projection);
   const lines = captionLines(
@@ -116,7 +118,7 @@ function Panel({ view }: { view: View }) {
   }, [showTranscript, display?.displayId, history, compactProjection]);
 
   useEffect(() => {
-    if (!view.playing) return;
+    if (!view.playing || call) return;
     const timer = window.setInterval(() => {
       if (!meter.current) return;
       const progress = companion.progress;
@@ -124,7 +126,12 @@ function Panel({ view }: { view: View }) {
       else meter.current.value = progress;
     }, 120);
     return () => window.clearInterval(timer);
-  }, [view.playing]);
+  }, [view.playing, !!call]);
+
+  useLayoutEffect(() => {
+    const pane = liveCaption.current;
+    if (pane) pane.scrollTop = pane.scrollHeight;
+  }, [view.caption]);
 
   const open = () => picker.current?.click();
   const button = (
@@ -428,17 +435,30 @@ function Panel({ view }: { view: View }) {
               {confirm && (
                 <div className="notice">
                   <p>
-                    {confirm === 'call' ? '连接后开启麦克风' : '仅在此窗口朗读最近一条回复'}
+                    {confirm === 'call'
+                      ? '确认后连接，接通即开麦并实时传输语音'
+                      : '仅在此窗口朗读最近一条回复'}
                     ，可能通过云端处理并计费。{display.quiet ? '这次操作不会解除安静偏好。' : ''}
                   </p>
                   {confirm === 'call' && (
                     <>
-                      <label className="call-limit">
-                        <input ref={limitChoice} type="checkbox" defaultChecked={false} />
-                        本次通话最多 10 秒（含连接）
-                      </label>
+                      <fieldset className="call-limit">
+                        <legend>本次通话时长（含连接）</legend>
+                        {([0, 10, 45] as const).map((seconds) => (
+                          <label key={seconds}>
+                            <input
+                              type="radio"
+                              name="duration"
+                              checked={seconds === limit}
+                              onChange={() => setLimit(seconds)}
+                            />
+                            {seconds ? seconds + ' 秒' : '不限时'}
+                          </label>
+                        ))}
+                      </fieldset>
                       <small>
-                        限时从确认开始。到时自动挂断，未点「说完提交」的语音将丢弃。实际费用以服务方为准。
+                        {limit ? '从确认起计时，到时自动挂断。' : '请在通话结束后挂断。'}
+                        挂断不会代你提交本轮语音。实际费用以服务方为准。
                       </small>
                     </>
                   )}
@@ -453,7 +473,7 @@ function Panel({ view }: { view: View }) {
                         (confirm !== 'call' && confirm.messageId !== latest)
                       }
                       onClick={() => {
-                        if (confirm === 'call') run(companion.beginCall(limitChoice.current?.checked));
+                        if (confirm === 'call') run(companion.beginCall(limit));
                         else run(companion.read(confirm.messageId));
                         setConfirm(null);
                       }}
@@ -471,20 +491,33 @@ function Panel({ view }: { view: View }) {
                     call.lifecycle !== 'closing' && (
                       <strong role="timer">距自动挂断还有 {view.remainingSeconds} 秒</strong>
                     )}
-                  <p>{callStatus(call, view.caption, view.remainingSeconds)}</p>
+                  <p role="status">{callStatus(call, view.playing, view.remainingSeconds)}</p>
+                  {view.caption && (
+                    <p ref={liveCaption} className="live-caption">
+                      {view.caption}
+                    </p>
+                  )}
                   <div className="row">
-                    {call.lifecycle === 'ready' && (
-                      <button
-                        disabled={call.capture === 'requesting'}
-                        onClick={() => run(companion.call?.speak())}
-                      >
+                    {speech === 'submit' && (
+                      <button className="primary" onClick={() => run(companion.call?.submit())}>
                         <Mic />
-                        {call.capture === 'active' ? '说完提交' : '开始说话'}
+                        说完提交
+                      </button>
+                    )}
+                    {speech === 'start' && (
+                      <button className="primary" onClick={() => run(companion.call?.startSpeaking())}>
+                        <Mic />
+                        开始说话
                       </button>
                     )}
                     {call.activeOutputTrackIds.map((id) => (
-                      <button key={id} onClick={() => run(companion.call?.interrupt(id))}>
-                        打断
+                      <button
+                        key={id}
+                        disabled={!!call.operation}
+                        onClick={() => run(companion.call?.interrupt(id))}
+                      >
+                        <Hand />
+                        {call.turn === 'completed' ? '停止播放' : '打断'}
                       </button>
                     ))}
                     <button
@@ -561,7 +594,10 @@ function Panel({ view }: { view: View }) {
                     </button>
                     <button
                       disabled={inputDisabled || view.muted || chat.sending}
-                      onClick={() => setConfirm('call')}
+                      onClick={() => {
+                        setLimit(0);
+                        setConfirm('call');
+                      }}
                     >
                       <Phone />
                       通话

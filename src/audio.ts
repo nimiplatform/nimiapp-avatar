@@ -14,6 +14,7 @@ export class VoiceOutput {
   #tracks = new Map<string, Track>();
   #epoch = 0;
   #manual = false;
+  #streaming = false;
   #source?: AudioBufferSourceNode;
   #started = 0;
 
@@ -34,8 +35,7 @@ export class VoiceOutput {
   }
 
   mouth = () => {
-    if (!this.#meter || this.#context?.state !== 'running' || (!this.#source && !this.#tracks.size))
-      return 0;
+    if (!this.#meter || this.#context?.state !== 'running' || (!this.#source && !this.#streaming)) return 0;
     this.#meter.getFloatTimeDomainData(this.#samples);
     let energy = 0;
     for (const sample of this.#samples) energy += sample * sample;
@@ -103,8 +103,16 @@ export class VoiceOutput {
       current.stop();
       current.disconnect();
     }
+    this.#streaming = false;
     for (const key of this.#tracks.keys()) this.#stopTrack(key);
     this.#changed(false);
+  }
+
+  #syncPlayback() {
+    const streaming = [...this.#tracks.values()].some((track) => track.sources.size > 0);
+    if (this.#streaming === streaming) return;
+    this.#streaming = streaming;
+    this.#changed(streaming);
   }
 
   #stopTrack(id: string) {
@@ -117,6 +125,7 @@ export class VoiceOutput {
       source.disconnect();
     }
     track.finish();
+    if (this.#streaming) this.#syncPlayback();
   }
 
   // The same meter samples what is actually connected to this device for
@@ -129,8 +138,7 @@ export class VoiceOutput {
       writeAudioFrame: async ({ outputTrackId, frame, format }) => {
         if (!valid()) return;
         const context = this.#device();
-        if (context.state !== 'running') await context.resume();
-        if (!valid()) return;
+
         const count = frame.byteLength / (2 * format.channelCount);
         if (!Number.isInteger(count) || count <= 0 || frame.byteLength > format.maximumFrameBytes) {
           throw new Error('通话音频帧长度不正确');
@@ -148,6 +156,18 @@ export class VoiceOutput {
           track = { next: 0, sources: new Set(), drained: promise, finish: resolve };
           this.#tracks.set(outputTrackId, track);
         }
+        // Interrupt may arrive while a suspended device resumes. The write
+        // belongs to this exact track and must never recreate it afterwards.
+        if (context.state !== 'running') {
+          try {
+            await context.resume();
+          } catch (error) {
+            if (!valid() || this.#tracks.get(outputTrackId) !== track) return;
+            throw error;
+          }
+          if (!valid() || this.#tracks.get(outputTrackId) !== track) return;
+          if (this.#context?.state !== 'running') throw new Error('无法恢复通话播放');
+        }
         const source = context.createBufferSource();
         source.buffer = buffer;
         source.connect(this.#meter!);
@@ -158,11 +178,13 @@ export class VoiceOutput {
           if (track.sources.size === 0 && this.#tracks.get(outputTrackId) === track) {
             this.#tracks.delete(outputTrackId);
             track.finish();
+            this.#syncPlayback();
           }
         };
         const start = Math.max(context.currentTime, track.next);
         source.start(start);
         track.next = start + buffer.duration;
+        this.#syncPlayback();
       },
       finishOutputTrack: async ({ outputTrackId, lifecycle }) => {
         if (!valid()) return;

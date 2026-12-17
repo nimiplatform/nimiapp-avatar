@@ -314,3 +314,71 @@ test('a rate-limited transcription leaves the draft intact and permits a new use
   );
   assert.deepEqual(states, ['transcribing', 'idle']);
 });
+
+test('a suspended playback write cannot outlive its exact track or affect a new one', async (t) => {
+  const wake = Promise.withResolvers();
+  const started = [];
+  const playing = [];
+  let context;
+  globalThis.AudioContext = class {
+    state = 'suspended';
+    currentTime = 0;
+    constructor() {
+      context = this;
+    }
+    async resume() {
+      await wake.promise;
+    }
+    createAnalyser() {
+      return { connect() {}, getFloatTimeDomainData: (samples) => samples.fill(0.1) };
+    }
+    createBuffer() {
+      return { duration: 0.02, getChannelData: () => new Float32Array(480) };
+    }
+    createBufferSource() {
+      return {
+        connect() {},
+        disconnect() {},
+        start() {
+          started.push(this);
+        },
+        stop() {
+          assert.fail('the newer track must drain normally');
+        },
+      };
+    }
+  };
+  t.after(() => {
+    delete globalThis.AudioContext;
+  });
+  const voice = new VoiceOutput((value) => playing.push(value));
+  const port = voice.realtime();
+  const frame = {
+    format: {
+      codec: 'pcm-s16le',
+      sampleRateHz: 24000,
+      channelCount: 1,
+      frameDurationMs: 20,
+      maximumFrameBytes: 960,
+    },
+    frame: new Uint8Array(960),
+    frameSequence: '1',
+  };
+  const old = port.writeAudioFrame({ ...frame, outputTrackId: 'old' });
+  assert.equal(voice.mouth(), 0);
+  await port.interruptOutputTrack({ outputTrackId: 'old' });
+  context.state = 'running';
+  await port.writeAudioFrame({ ...frame, outputTrackId: 'new' });
+  wake.resolve();
+  await old;
+  await port.interruptOutputTrack({ outputTrackId: 'old' });
+  assert.equal(started.length, 1);
+  assert.deepEqual(playing, [true]);
+  assert.ok(voice.mouth() > 0);
+  const drained = port.finishOutputTrack({ outputTrackId: 'new', lifecycle: 'completed' });
+  started[0].onended();
+  await drained;
+  assert.equal(voice.mouth(), 0);
+  assert.deepEqual(playing, [true, false]);
+  await port.close();
+});

@@ -331,12 +331,31 @@ form {
 form button {
   border-radius: 50%;
 }
+.live-caption {
+  max-height: 4.65em;
+  overflow: auto;
+  margin: 4px 0;
+  color: #5b397f;
+  user-select: text;
+}
 .call-limit {
   display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 9px 0 4px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  border: 0;
+  padding: 0;
+  margin: 8px 0 0;
+  min-width: 0;
+}
+.call-limit legend {
+  padding: 0;
   font-weight: 600;
+}
+.call-limit label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
   cursor: pointer;
 }
 .call-limit input {

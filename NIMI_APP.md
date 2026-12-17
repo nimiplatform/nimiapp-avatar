@@ -10,7 +10,9 @@ Type a message or choose Record, then finish to transcribe and send. Cancel disc
 
 In Nimi Home, open the partner’s model settings and choose a real-time voice model that supports manual turn control. Models that only support continuous conversation cannot start a partner call. Microphone access is requested after the call opens. If the model is incompatible, your draft stays in the composer and you can keep typing.
 
-To limit a single call, check **本次通话最多 10 秒** before confirming. The ten seconds include connection time. At the limit, the app stops local audio and requests that the call end. It discards any speech you have not submitted. The next call starts with this option unchecked. If the service has not confirmed closure, retry closing the call or stop the app in Home. The provider determines actual charges.
+Choose no limit, 10 seconds or 45 seconds for this call. Confirm to connect. Audio capture and streaming begin when the call opens. Choose **说完提交** to submit your turn. After the reply finishes or you interrupt it, choose **开始说话** to start another turn. Once generation finishes, **停止播放** stops the remaining audio.
+
+The timer starts at confirmation and includes connection time. The app hangs up at the limit without submitting unfinished speech. The next call defaults to no limit. If the service has not confirmed closure, retry closing the call or stop the app in Home. The provider determines actual charges.
 
 ## Your files and privacy
 

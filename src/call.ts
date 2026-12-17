@@ -81,6 +81,7 @@ function callFailure(cause: unknown, phase: 'open' | 'live' | 'close'): NimiErro
       case 'kit-agent-realtime-microphone-permission-denied':
         detail = '未获麦克风权限。请在系统设置中允许 Nimi Avatar 使用麦克风。';
         break;
+      case 'kit-agent-realtime-microphone-device-unavailable':
       case 'kit-agent-realtime-microphone-unavailable':
         detail = '无法使用麦克风，请检查输入设备。';
         break;
@@ -103,35 +104,86 @@ function callFailure(cause: unknown, phase: 'open' | 'live' | 'close'): NimiErro
   });
 }
 
-export function callStatus(
-  state: NimiAgentRealtimeSessionState,
-  caption: string,
-  remainingSeconds?: number,
-) {
+export type CallLimit = 0 | 10 | 45;
+type TurnState =
+  | 'opening'
+  | 'capture'
+  | 'waiting'
+  | 'completed'
+  | 'interrupted'
+  | 'playback-stopped'
+  | 'submit-rejected'
+  | 'submit-unknown'
+  | 'interrupt-rejected'
+  | 'interrupt-unknown';
+
+export type CallState = NimiAgentRealtimeSessionState & {
+  turn: TurnState;
+  operation?: 'submit' | 'interrupt';
+};
+
+export function speechAction(state: CallState) {
+  if (
+    state.lifecycle !== 'ready' ||
+    state.operation ||
+    state.pressure === 'blocked' ||
+    state.activeOutputTrackIds.length ||
+    state.playback === 'unavailable'
+  )
+    return;
+  if (state.turn === 'capture' && state.capture === 'active') return 'submit';
+  if (state.capture === 'stopped' && ['completed', 'interrupted', 'playback-stopped'].includes(state.turn))
+    return 'start';
+}
+
+export function callStatus(state: CallState, playing = false, remainingSeconds?: number) {
   if (state.lifecycle === 'closing') {
     return remainingSeconds === 0 ? '时间已到，正在确认通话结束…' : '正在确认通话结束…';
   }
-  const code = state.error?.reasonCode;
-  let issue = state.error?.message;
-  if (code === 'KIT_AGENT_REALTIME_MICROPHONE_DEVICE_LOST')
-    issue = '麦克风已断开，本次收音未提交。请检查设备后重新通话。';
-  if (code === 'KIT_AGENT_REALTIME_CAPTURE_OVERRUN') issue = '收音处理跟不上，本次收音未提交。请重新通话。';
-  if (code === 'KIT_AGENT_REALTIME_INPUT_BLOCKED' && state.lifecycle === 'failed')
-    issue = '通话无法接收更多语音，本次收音未提交。';
   if (state.closeUnconfirmed) {
     return '未确认通话已结束，可能仍在计费。请重试关闭，或在 Nimi Home 停止此应用。';
   }
-  if (issue) return issue;
+  const code = state.error?.reasonCode;
+  if (code === 'KIT_AGENT_REALTIME_MICROPHONE_DEVICE_LOST')
+    return '麦克风已断开，本次收音未提交。请检查设备后重新通话。';
+  if (code === 'KIT_AGENT_REALTIME_CAPTURE_OVERRUN') return '收音处理跟不上，本次收音未提交。请重新通话。';
+  if (code === 'KIT_AGENT_REALTIME_INPUT_BLOCKED' && state.lifecycle === 'failed')
+    return '通话无法接收更多语音，本次收音未提交。';
+  if (state.lifecycle === 'failed') return state.error?.message ?? '通话未能继续。';
   if (state.lifecycle === 'closed') return '通话已结束';
-  if (state.lifecycle === 'idle' || state.lifecycle === 'opening') return '正在连接…';
-  return caption || (state.capture === 'active' ? '正在收音…' : '实时通话');
+  if (state.operation === 'submit') return '正在提交这轮语音…';
+  if (state.operation === 'interrupt') return '正在打断回复…';
+  if (state.turn === 'submit-unknown') return '提交结果未确认。请挂断后查看对话，避免重复提交。';
+  if (state.turn === 'submit-rejected') return '这轮语音未被接收，请挂断后检查连接。';
+  if (state.turn === 'interrupt-unknown') return '打断结果未确认，请挂断后查看对话。';
+  if (state.turn === 'interrupt-rejected') return '打断请求被拒绝，请挂断后查看对话。';
+  if (state.playback === 'unavailable') return '无法播放回复，请挂断后检查音频设备。';
+  if (state.error) return state.error.message;
+  if (state.lifecycle === 'reconnecting') return '正在重新连接…';
+  if (state.lifecycle === 'degraded' || state.pressure === 'blocked') return '连接不稳定，请稍候。';
+  if (state.turn === 'opening') return '正在连接…';
+  if (state.capture === 'requesting') return '正在请求麦克风权限…';
+  if (playing) return '正在播放回复';
+  if (state.activeOutputTrackIds.length) return '伙伴正在回复…';
+  if (state.capture === 'active') return '正在收音，点击「说完提交」发送。';
+  if (state.turn === 'waiting') return '已提交，等待伙伴回复…';
+  if (state.turn === 'interrupted') return '回复已打断，可以继续说话。';
+  if (state.turn === 'playback-stopped') return '已停止播放，可以继续说话。';
+  if (state.turn === 'completed') return '本轮结束，可以继续说话。';
+  return '正在准备收音…';
 }
 
 export class Call {
   #session: NimiAgentRealtimeSession;
   #retired = false;
   #rejectedOpen?: NimiError;
-
+  #turn: TurnState = 'opening';
+  #operation?: CallState['operation'];
+  #notify: (state: CallState) => void;
+  #caption: (value: string) => void;
+  #partial = new Map<string, string>();
+  #endedTracks = new Set<string>();
+  #utterance?: string;
   #issue(cause: unknown) {
     if (this.#rejectedOpen && cause === this.#rejectedOpen) return this.#rejectedOpen;
     return callFailure(cause, 'live');
@@ -139,8 +191,18 @@ export class Call {
   #deadline = Infinity;
   #tick?: ReturnType<typeof setTimeout>;
 
-  get state() {
-    return this.#session.getState();
+  get state(): CallState {
+    const state = this.#session.getState();
+    const error = !state.error
+      ? null
+      : state.closeUnconfirmed
+        ? callFailure(state.error, 'close')
+        : this.#issue(state.error);
+    return { ...state, error, turn: this.#turn, operation: this.#operation };
+  }
+
+  #publish() {
+    this.#notify(this.state);
   }
 
   get retired() {
@@ -152,7 +214,6 @@ export class Call {
   }
 
   // The deadline belongs to this call, including time waiting for Open.
-  // Recompute from the clock so a delayed tick cannot extend the next interval.
   countDown(deadline: number, update: (remainingSeconds: number) => void) {
     this.#deadline = deadline;
     const tick = () => {
@@ -170,10 +231,12 @@ export class Call {
     client: NimiAppRuntimeClient,
     scope: LocalAppConversationScope,
     voice: VoiceOutput,
-    change: (state: NimiAgentRealtimeSessionState) => void,
+    change: (state: CallState) => void,
     caption: (value: string) => void,
   ) {
     if (!nativeClient(client)) throw new Error('当前会话没有实时通话权限');
+    this.#notify = change;
+    this.#caption = caption;
     const { microphone } = createBrowserAgentRealtimeHostMediaPort();
     this.#session = createNimiAgentRealtimeSession({
       ...scope,
@@ -197,60 +260,129 @@ export class Call {
         maximumFrameBytes: 640,
       },
       turnDetection: 'manual',
-      host: { microphone, playback: voice.realtime() },
+      host: {
+        microphone: {
+          beginCapture: async (input) => {
+            const result = await microphone.beginCapture(input);
+            if (this.#active && result.status === 'ready') this.#utterance = result.capture.utteranceId;
+            return result;
+          },
+        },
+        playback: voice.realtime(),
+      },
     });
     this.#session.subscribeState((state) => {
       if (state.lifecycle === 'closed' || state.lifecycle === 'failed' || state.lifecycle === 'closing')
         clearTimeout(this.#tick);
-      if (!state.error) change(state);
-      else
-        change({
-          ...state,
-          error: state.closeUnconfirmed ? callFailure(state.error, 'close') : this.#issue(state.error),
-        });
+      this.#publish();
     });
-    const partial = new Map<string, string>();
     this.#session.subscribeEvents((event) => {
-      if (this.#retired) return;
-      if (event.type === 'transcript') caption('我 · ' + event.text);
-      if (event.type === 'text-output') {
-        const text = event.final ? event.text : (partial.get(event.outputTrackId) ?? '') + event.text;
-        if (event.final) partial.delete(event.outputTrackId);
-        else partial.set(event.outputTrackId, text);
+      if (!this.#active) return;
+      if (event.type === 'transcript' && this.#utterance === event.utteranceId)
+        caption('我 · ' + event.text);
+      if (event.type === 'text-output' && !this.#endedTracks.has(event.outputTrackId)) {
+        this.#utterance = undefined;
+        const text = event.final ? event.text : (this.#partial.get(event.outputTrackId) ?? '') + event.text;
+        if (event.final) this.#partial.delete(event.outputTrackId);
+        else this.#partial.set(event.outputTrackId, text);
         caption(text);
       }
+      if (
+        event.type === 'output-track' &&
+        event.lifecycle !== 'active' &&
+        !this.#endedTracks.has(event.outputTrackId)
+      ) {
+        this.#finishTrack(event.outputTrackId);
+        if (
+          event.lifecycle === 'interrupted' &&
+          this.#turn === 'waiting' &&
+          this.#operation !== 'interrupt'
+        ) {
+          this.#turn = 'interrupted';
+          this.#publish();
+        }
+      }
+      if (event.type === 'terminal' && event.reasonCode === 'ACTION_EXECUTED' && this.#turn === 'waiting') {
+        // Generation can finish before queued PCM drains. The Host still
+        // owns any remaining active tracks and the next capture waits.
+        this.#turn = 'completed';
+        this.#publish();
+      }
     });
+  }
+
+  #finishTrack(id: string) {
+    this.#partial.delete(id);
+    this.#endedTracks.add(id);
   }
 
   async start() {
     if (!this.#active) return;
     try {
       await this.#session.open();
-      if (this.#active) await this.#session.requestCapture();
+      if (this.#active) await this.#capture();
     } catch (error) {
       throw this.#issue(error);
     }
   }
-  // Only the issuing call can surface an input failure. A late reply
-  // after hangup must not report an error on its replacement.
-  async #runControl(operation: () => Promise<unknown>) {
-    if (!this.#active) return;
+
+  async #capture() {
+    this.#turn = 'capture';
+    this.#utterance = undefined;
+    this.#partial.clear();
+    const result = await this.#session.requestCapture();
+    if (this.#active && result.status !== 'started') throw result.error;
+  }
+
+  async startSpeaking() {
+    if (!this.#active || speechAction(this.state) !== 'start') return;
+    this.#caption('');
     try {
-      await operation();
+      await this.#capture();
     } catch (error) {
-      if (!this.#retired) throw this.#issue(error);
+      if (!this.#active) return;
+      await this.close();
+      throw this.#issue(error);
     }
   }
 
-  speak() {
-    return this.#runControl(() =>
-      this.state.capture === 'active' ? this.#session.stopCapture() : this.#session.requestCapture(),
-    );
+  async submit() {
+    if (!this.#active || speechAction(this.state) !== 'submit') return;
+    this.#operation = 'submit';
+    this.#turn = 'waiting';
+    this.#publish();
+    try {
+      const result = await this.#session.stopCapture();
+      if (!result.ack.ok) this.#turn = 'submit-rejected';
+    } catch {
+      this.#turn = 'submit-unknown';
+    } finally {
+      this.#operation = undefined;
+      if (this.#active) this.#publish();
+    }
   }
-  interrupt(outputTrackId: string) {
-    return this.#runControl(() =>
-      this.#session.interruptOutput({ outputTrackId, interruptAgentTurn: true }),
-    );
+
+  async interrupt(outputTrackId: string) {
+    if (!this.#active || this.#operation || !this.state.activeOutputTrackIds.includes(outputTrackId))
+      return;
+    const playbackOnly = this.#turn === 'completed';
+    this.#operation = 'interrupt';
+    this.#finishTrack(outputTrackId);
+    this.#publish();
+    try {
+      const result = await this.#session.interruptOutput({
+        outputTrackId,
+        interruptAgentTurn: !playbackOnly,
+      });
+      // null acknowledges only the local playback queue, not cancellation of an Agent turn.
+      if (result && !result.ack.ok) this.#turn = 'interrupt-rejected';
+      else this.#turn = playbackOnly || !result ? 'playback-stopped' : 'interrupted';
+    } catch {
+      this.#turn = 'interrupt-unknown';
+    } finally {
+      this.#operation = undefined;
+      if (this.#active) this.#publish();
+    }
   }
   async close() {
     this.#retired = true;

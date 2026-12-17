@@ -1,11 +1,10 @@
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { createBrowserAppConversationHostPort } from '@nimiplatform/kit/features/chat/headless';
-import type { NimiAgentRealtimeSessionState } from '@nimiplatform/kit/features/agent-realtime/headless';
 import { observeAppearance } from './appearance.ts';
 import { VoiceOutput } from './audio.ts';
 import { VoiceInput, type Recording } from './capture.ts';
 import { latestReadableId } from './captions.ts';
-import { Call } from './call.ts';
+import { Call, type CallLimit, type CallState } from './call.ts';
 import { Conversation, newChat, type Chat } from './conversation.ts';
 import { material, eligible, SpeechOrder, type Display, type Receiver } from './display.ts';
 import { Stage } from './stage.ts';
@@ -23,7 +22,7 @@ export interface View {
   playing: boolean;
   reading?: string;
   recording: Recording;
-  call?: NimiAgentRealtimeSessionState;
+  call?: CallState;
   remainingSeconds?: number;
   caption: string;
   hasMotion: boolean;
@@ -434,10 +433,10 @@ export class Companion {
     });
   }
 
-  async beginCall(limitToTenSeconds = false) {
+  async beginCall(limitSeconds: CallLimit = 0) {
     const { display, visible, muted } = this.#view;
     if (!display || !this.#scope || !visible || muted || this.call) return;
-    const deadline = limitToTenSeconds ? performance.now() + 10000 : undefined;
+    const deadline = limitSeconds ? performance.now() + limitSeconds * 1000 : undefined;
     this.dismiss();
     this.#audio.stop();
     const { agentHandle, conversationAnchorId } = display;

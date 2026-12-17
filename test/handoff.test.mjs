@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Companion } from '../src/session.ts';
 import { captionLines, latestReadableId } from '../src/captions.ts';
-import { callStatus } from '../src/call.ts';
+import { callStatus, speechAction } from '../src/call.ts';
 import { Stage } from '../src/stage.ts';
 
 const turn = () => new Promise((resolve) => setImmediate(resolve));
@@ -314,6 +314,8 @@ function timedConversation(t) {
   const captureStop = t.mock.fn();
   const playbackStop = t.mock.fn();
   const playbackStart = t.mock.fn();
+  const sources = [];
+  const processors = [];
   const lost = new EventTarget();
   const requestedRates = [];
   const devices = {
@@ -329,19 +331,23 @@ function timedConversation(t) {
     state = 'running';
     currentTime = 0;
     createAnalyser() {
-      return node();
+      return { ...node(), getFloatTimeDomainData: (data) => data.fill(0.1) };
     }
     createBuffer(_channels, count, rate) {
       return { duration: count / rate, getChannelData: () => new Float32Array(count) };
     }
     createBufferSource() {
-      return { ...node(), start: playbackStart, stop: playbackStop };
+      const source = { ...node(), start: playbackStart, stop: playbackStop };
+      sources.push(source);
+      return source;
     }
     createMediaStreamSource() {
       return node();
     }
     createScriptProcessor() {
-      return node();
+      const processor = node();
+      processors.push(processor);
+      return processor;
     }
     createGain() {
       return { ...node(), gain: {} };
@@ -390,6 +396,8 @@ function timedConversation(t) {
     captureStop,
     playbackStop,
     playbackStart,
+    sources,
+    processors,
     lost,
     requestedRates,
     realtime,
@@ -408,7 +416,7 @@ test('a ten-second limit includes waiting for the display and never opens a late
   const pause = Promise.withResolvers();
   const original = r.client.embodiment.receive;
   r.client.embodiment.receive = (input) => (input.action === 'muted' ? pause.promise : original(input));
-  const opening = r.companion.beginCall(true);
+  const opening = r.companion.beginCall(10);
   await turn();
   assert.equal(r.state().remainingSeconds, 10);
   await r.advance(6400);
@@ -431,7 +439,7 @@ test('the deadline claims a delayed open and closes the exact session before all
   const receipt = Promise.withResolvers();
   r.realtime.open.mock.mockImplementationOnce(() => late.promise);
   r.realtime.close.mock.mockImplementationOnce(() => receipt.promise);
-  const opening = r.companion.beginCall(true);
+  const opening = r.companion.beginCall(10);
   await turn();
   assert.equal(r.state().call.lifecycle, 'opening');
   await r.advance(10000);
@@ -461,14 +469,14 @@ test('timeout releases capture without submitting and preserves an unconfirmed c
   r.realtime.close.mock.mockImplementationOnce(async () => {
     throw Error('lost acknowledgement');
   });
-  await r.companion.beginCall(true);
+  await r.companion.beginCall(10);
   assert.equal(r.state().call.capture, 'active');
   assert.deepEqual(r.requestedRates, [24000]);
   await r.advance(10010);
   assert.equal(r.captureStop.mock.callCount(), 1);
   assert.equal(r.realtime.appendInput.mock.callCount(), 0);
   assert.equal(r.state().call.closeUnconfirmed, true);
-  assert.match(callStatus(r.state().call, ''), /仍在计费/);
+  assert.match(callStatus(r.state().call, false), /仍在计费/);
   assert.equal(r.state().call.lifecycle, 'failed');
   await r.companion.beginCall();
   assert.equal(r.realtime.open.mock.callCount(), 1);
@@ -480,7 +488,7 @@ test('timeout releases capture without submitting and preserves an unconfirmed c
 test('manual hangup cancels only that deadline and leaves the next ordinary call unlimited', async (t) => {
   const r = timedConversation(t);
   await turn();
-  await r.companion.beginCall(true);
+  await r.companion.beginCall(10);
   await r.advance(2400);
   assert.equal(r.state().remainingSeconds, 8);
   await r.companion.closeCall();
@@ -491,7 +499,7 @@ test('manual hangup cancels only that deadline and leaves the next ordinary call
   assert.equal(r.state().remainingSeconds, undefined);
   assert.equal(r.state().call.capture, 'active');
   assert.equal(r.realtime.close.mock.callCount(), 1);
-  await r.companion.call.speak();
+  await r.companion.call.submit();
   assert.equal(r.realtime.appendInput.mock.callCount(), 1);
   assert.equal(r.realtime.appendInput.mock.calls[0].arguments[0].input.type, 'capture-stopped');
   await r.companion.closeCall();
@@ -501,7 +509,7 @@ test('manual hangup cancels only that deadline and leaves the next ordinary call
 test('revocation during a timed call discards capture, its timer and the old view', async (t) => {
   const r = timedConversation(t);
   await turn();
-  await r.companion.beginCall(true);
+  await r.companion.beginCall(10);
   r.lifetime.abort();
   await r.advance(12500);
   assert.equal(r.state().display, undefined);
@@ -535,7 +543,7 @@ test('local capture and queued playback stop at the deadline before remote ackno
     },
     cancel: async () => ended.resolve(),
   }));
-  await r.companion.beginCall(true);
+  await r.companion.beginCall(10);
   await turn();
   assert.equal(r.playbackStart.mock.callCount(), 1);
   await r.advance(10000);
@@ -543,7 +551,7 @@ test('local capture and queued playback stop at the deadline before remote ackno
   assert.equal(r.playbackStop.mock.callCount(), 1);
   assert.equal(r.realtime.appendInput.mock.callCount(), 0);
   assert.equal(r.state().call.lifecycle, 'closing');
-  assert.match(callStatus(r.state().call, '', r.state().remainingSeconds), /时间已到/);
+  assert.match(callStatus(r.state().call, false, r.state().remainingSeconds), /时间已到/);
   close.resolve(r.closed);
   await turn();
   assert.equal(r.state().call, undefined);
@@ -552,14 +560,14 @@ test('local capture and queued playback stop at the deadline before remote ackno
 test('manual device loss aborts instead of committing and leaves its reason visible', async (t) => {
   const r = timedConversation(t);
   await turn();
-  await r.companion.beginCall(true);
+  await r.companion.beginCall(10);
   r.lost.dispatchEvent(new Event('ended'));
   await turn();
   assert.equal(r.captureStop.mock.callCount(), 1);
   assert.equal(r.realtime.appendInput.mock.callCount(), 0);
   assert.equal(r.realtime.close.mock.callCount(), 1);
   assert.equal(r.state().call.lifecycle, 'failed');
-  assert.match(callStatus(r.state().call, ''), /麦克风已断开.*未提交/);
+  assert.match(callStatus(r.state().call, false), /麦克风已断开.*未提交/);
   await r.advance(14000);
   assert.equal(r.realtime.close.mock.callCount(), 1);
   assert.equal(r.state().remainingSeconds, undefined);
@@ -570,8 +578,8 @@ test('a delayed manual submission failure never appears on the next unlimited ca
   await turn();
   const receipt = Promise.withResolvers();
   r.realtime.appendInput.mock.mockImplementationOnce(() => receipt.promise);
-  await r.companion.beginCall(true);
-  const submission = r.companion.call.speak().catch(r.companion.report);
+  await r.companion.beginCall(10);
+  const submission = r.companion.call.submit().catch(r.companion.report);
   await turn();
   assert.equal(r.realtime.appendInput.mock.callCount(), 1);
   await r.advance(10000);
@@ -591,7 +599,7 @@ test('provider unavailable before capture preserves the draft, cancels the deadl
   r.realtime.open.mock.mockImplementationOnce(() => admission.promise);
   const original = '留在输入框';
   r.companion.chat.edit(original);
-  const opening = r.companion.beginCall(true).catch(r.companion.report);
+  const opening = r.companion.beginCall(10).catch(r.companion.report);
   await turn();
   await r.advance(4602);
   assert.equal(r.state().call.lifecycle, 'opening');
@@ -653,7 +661,7 @@ for (const [reason, guidance, actionHint] of [
       if (reason !== 'unknown') Object.assign(error, { reasonCode: reason, retryable: true, actionHint });
       throw error;
     });
-    await r.companion.beginCall(true).catch(r.companion.report);
+    await r.companion.beginCall(10).catch(r.companion.report);
     await r.advance(12000);
     const view = r.state();
     assert.match(view.error, guidance);
@@ -689,7 +697,7 @@ test('timeout while closing reports unconfirmed closure without leaking details 
   assert.equal(view.call.closeUnconfirmed, true);
   assert.match(view.error, /关闭.*超时/);
   assert.doesNotMatch(view.error, /private|未开始收音/);
-  assert.match(callStatus(view.call, ''), /仍在计费/);
+  assert.match(callStatus(view.call, false), /仍在计费/);
   await r.companion.closeCall();
 });
 
@@ -740,8 +748,8 @@ test('timed hangup never finalizes conversation text or reads the preceding repl
   const latest = () => captionLines(projection(), false);
   r.companion.chat.edit('不发送的草稿');
   assert.equal(latestReadableId(projection()), previous.messageId);
-  await r.companion.beginCall(true);
-  await r.companion.call.speak();
+  await r.companion.beginCall(10);
+  await r.companion.call.submit();
   pending.resolve();
   await turn();
   await r.advance(10000);
@@ -777,4 +785,330 @@ test('timed hangup never finalizes conversation text or reads the preceding repl
   assert.equal(latest().at(-1).label, '回复已中断');
   assert.equal(r.state().chat.text, '不发送的草稿');
   assert.equal(r.state().chat.pending, null);
+});
+
+// Use Kit's actual controller, browser framing and subscription. Replace only
+// the OS device and the remote endpoint at the public boundary.
+function voiceConversation(t) {
+  const r = timedConversation(t);
+  const { control, negotiatedOutputAudio } = r.opened;
+  const accepted = { ack: { ok: true, reasonCode: '', actionHint: '' }, control };
+  let events;
+  const stream = new ReadableStream({
+    start(controller) {
+      events = controller;
+    },
+  });
+  r.realtime.subscribe.mock.mockImplementationOnce(async () => ({
+    [Symbol.asyncIterator]: () => stream[Symbol.asyncIterator](),
+    cancel: async () => events.close(),
+  }));
+  r.realtime.interruptOutput = t.mock.fn(async () => accepted);
+  const emit = async (...batch) => {
+    for (const event of batch) events.enqueue({ control, event });
+    await turn();
+  };
+  const track = (id, lifecycle) => ({
+    type: 'output-track',
+    outputTrackId: id,
+    requestId: 'request-' + id,
+    lifecycle,
+    reasonCode: '',
+  });
+  const frame = (id, sequence = '1') => ({
+    type: 'audio-frame',
+    outputTrackId: id,
+    requestId: 'request-' + id,
+    frameSequence: sequence,
+    format: negotiatedOutputAudio,
+    frame: new Uint8Array(960),
+  });
+  const text = (id, content, final = false) => ({
+    type: 'text-output',
+    outputTrackId: id,
+    requestId: 'request-' + id,
+    text: content,
+    final,
+  });
+  const status = () => callStatus(r.state().call, r.state().playing, r.state().remainingSeconds);
+  const action = () => speechAction(r.state().call);
+  const speakFrame = async () => {
+    const samples = new Float32Array(480).fill(0.25);
+    r.processors
+      .at(-1)
+      .onaudioprocess({ inputBuffer: { numberOfChannels: 1, length: 480, getChannelData: () => samples } });
+    await turn();
+  };
+  return { ...r, accepted, events, emit, track, text, frame, status, action, speakFrame };
+}
+
+test('45 seconds includes connection, submits exactly once, drains PCM and admits an explicit second round', async (t) => {
+  const r = voiceConversation(t);
+  await turn();
+  const connecting = Promise.withResolvers();
+  r.realtime.open.mock.mockImplementationOnce(() => connecting.promise);
+  const opening = r.companion.beginCall(45);
+  await turn();
+  await r.advance(4200);
+  assert.equal(r.state().remainingSeconds, 41);
+  assert.equal(r.devices.getUserMedia.mock.callCount(), 0);
+  assert.match(r.status(), /连接/);
+  connecting.resolve(r.opened);
+  await opening;
+  const call = r.companion.call;
+  assert.match(r.status(), /正在收音/);
+  assert.equal(r.action(), 'submit');
+  await r.speakFrame();
+  const first = r.realtime.appendInput.mock.calls[0].arguments[0].input;
+  assert.equal(first.type, 'audio-frame');
+  assert.equal(first.frame.byteLength, 960);
+  assert.equal(first.frameSequence, '1');
+  const receipt = Promise.withResolvers();
+  r.realtime.appendInput.mock.mockImplementationOnce(() => receipt.promise);
+  const submission = call.submit();
+  assert.match(r.status(), /正在提交/);
+  await turn();
+  assert.equal(r.state().call.capture, 'stopped');
+  assert.equal(r.action(), undefined);
+  await call.submit();
+  await call.startSpeaking();
+  assert.equal(r.realtime.appendInput.mock.callCount(), 2);
+  assert.equal(r.devices.getUserMedia.mock.callCount(), 1);
+  receipt.resolve(r.accepted);
+  await submission;
+  assert.match(r.status(), /已提交.*等待/);
+  await call.startSpeaking();
+  assert.equal(r.devices.getUserMedia.mock.callCount(), 1);
+  await r.emit({
+    type: 'transcript',
+    inputTrackId: first.inputTrackId,
+    utteranceId: first.utteranceId,
+    text: '第一轮',
+    final: true,
+  });
+  assert.equal(r.state().caption, '我 · 第一轮');
+  await r.emit(r.track('one', 'active'));
+  assert.match(r.status(), /正在回复/);
+  assert.equal(r.state().playing, false);
+  await r.emit(r.text('one', '这'), r.text('one', '里'), r.frame('one'), r.frame('one', '2'));
+  assert.match(r.status(), /正在播放/);
+  assert.equal(r.state().caption, '这里');
+  const mouth = r.first.mount.mock.calls[0].arguments[1];
+  assert.ok(mouth() > 0);
+  await r.emit(r.track('one', 'completed'), { type: 'terminal', reasonCode: 'ACTION_EXECUTED' });
+  assert.equal(r.action(), undefined);
+  assert.match(r.status(), /正在播放/);
+  await call.startSpeaking();
+  r.sources[0].onended();
+  await turn();
+  assert.ok(mouth() > 0);
+  assert.equal(r.action(), undefined);
+  r.sources[1].onended();
+  await turn();
+  assert.equal(mouth(), 0);
+  assert.equal(r.state().playing, false);
+  assert.equal(r.action(), 'start');
+  assert.equal(r.devices.getUserMedia.mock.callCount(), 1);
+  await Promise.all([call.startSpeaking(), call.startSpeaking()]);
+  assert.equal(r.devices.getUserMedia.mock.callCount(), 2);
+  assert.equal(r.state().caption, '');
+  assert.equal(r.action(), 'submit');
+  await r.emit(r.text('one', '迟到的字幕'), {
+    type: 'transcript',
+    inputTrackId: first.inputTrackId,
+    utteranceId: first.utteranceId,
+    text: '旧转写',
+    final: true,
+  });
+  assert.equal(r.state().caption, '');
+  await r.speakFrame();
+  const second = r.realtime.appendInput.mock.calls[2].arguments[0].input;
+  assert.notEqual(first.utteranceId, second.utteranceId);
+  assert.notEqual(first.inputTrackId, second.inputTrackId);
+  assert.equal(second.frameSequence, '1');
+  await call.submit();
+  assert.equal(r.realtime.appendInput.mock.callCount(), 4);
+  assert.equal(r.realtime.open.mock.callCount(), 1);
+  await r.emit(r.track('two', 'active'), r.text('two', '第二次', true), r.frame('two'));
+  assert.equal(r.state().caption, '第二次');
+  assert.ok(mouth() > 0);
+  await r.advance(40799);
+  assert.equal(r.state().remainingSeconds, 1);
+  await r.advance(1);
+  assert.equal(r.realtime.close.mock.callCount(), 1);
+  assert.equal(r.playbackStop.mock.callCount(), 1);
+  assert.equal(mouth(), 0);
+  assert.equal(r.state().call, undefined);
+  assert.equal(r.state().caption, '');
+  await call.startSpeaking();
+  assert.equal(r.devices.getUserMedia.mock.callCount(), 2);
+});
+
+test('typed interrupt targets only the current track and permits another round even without terminal events', async (t) => {
+  const r = voiceConversation(t);
+  await turn();
+  await r.companion.beginCall(45);
+  const call = r.companion.call;
+  await call.submit();
+  await r.emit(r.track('one', 'active'), r.text('one', '未完'), r.frame('one'));
+  const reply = Promise.withResolvers();
+  r.realtime.interruptOutput.mock.mockImplementationOnce(() => reply.promise);
+  const stopping = call.interrupt('one');
+  await turn();
+  assert.match(r.status(), /正在打断/);
+  assert.equal(r.state().playing, false);
+  await call.startSpeaking();
+  await call.interrupt('one');
+  assert.equal(r.realtime.interruptOutput.mock.callCount(), 1);
+  assert.deepEqual(r.realtime.interruptOutput.mock.calls[0].arguments[0], {
+    agentHandle: 'partner',
+    realtimeSessionId: 'session',
+    generation: '1',
+    outputTrackId: 'one',
+    interruptAgentTurn: true,
+  });
+  reply.resolve(r.accepted);
+  await stopping;
+  assert.match(r.status(), /已打断/);
+  assert.equal(r.action(), 'start');
+  await call.startSpeaking();
+  await call.submit();
+  await r.emit(r.track('one', 'interrupted'));
+  assert.equal(r.action(), undefined);
+  await r.emit(r.track('two', 'active'), r.frame('two'));
+  await call.interrupt('one');
+  assert.equal(r.state().playing, true);
+  assert.equal(r.realtime.interruptOutput.mock.callCount(), 1);
+  await r.emit(r.track('two', 'completed'), { type: 'terminal', reasonCode: 'ACTION_EXECUTED' });
+  await call.interrupt('two');
+  assert.match(r.status(), /已停止播放/);
+  assert.equal(r.realtime.interruptOutput.mock.callCount(), 1);
+  assert.equal(r.state().playing, false);
+  assert.equal(r.action(), 'start');
+  r.realtime.close.mock.mockImplementationOnce(async () => {
+    throw Error('unconfirmed');
+  });
+  await assert.rejects(r.companion.closeCall(), /确认通话已结束/);
+  assert.equal(r.state().call.closeUnconfirmed, true);
+  await r.companion.closeCall();
+  assert.deepEqual(r.realtime.close.mock.calls[0].arguments, r.realtime.close.mock.calls[1].arguments);
+});
+
+for (const operation of ['submit', 'interrupt']) {
+  for (const failure of ['rejected', 'unknown']) {
+    test(`${operation} ${failure} never pretends to succeed or starts another capture`, async (t) => {
+      const r = voiceConversation(t);
+      await turn();
+      await r.companion.beginCall(45);
+      const call = r.companion.call;
+      const remote = operation === 'submit' ? r.realtime.appendInput : r.realtime.interruptOutput;
+      if (operation === 'interrupt') {
+        await call.submit();
+        await r.emit(r.track('one', 'active'), r.frame('one'));
+      }
+      remote.mock.mockImplementationOnce(async () => {
+        if (failure === 'unknown') throw Error('private');
+        return {
+          ...r.accepted,
+          ack: { ok: false, reasonCode: 'RUNTIME_NOT_READY', actionHint: 'private' },
+        };
+      });
+      if (operation === 'submit') await call.submit();
+      else await call.interrupt('one');
+      assert.match(r.status(), failure === 'unknown' ? /未.*确认/ : /未被接收|被拒绝/);
+      assert.doesNotMatch(r.status(), /已打断|已提交|private|可以继续/);
+      assert.equal(r.action(), undefined);
+      await call.startSpeaking();
+      await call.submit();
+      assert.equal(r.devices.getUserMedia.mock.callCount(), 1);
+      assert.equal(remote.mock.callCount(), 1);
+      await r.companion.closeCall();
+    });
+  }
+}
+
+for (const [name, issue] of [
+  ['NotAllowedError', /麦克风权限/],
+  ['NotFoundError', /无法使用麦克风/],
+]) {
+  test(`microphone ${name} closes the newly opened call without submitting`, async (t) => {
+    const r = timedConversation(t);
+    await turn();
+    r.companion.chat.edit('保留');
+    r.devices.getUserMedia.mock.mockImplementationOnce(async () => {
+      throw new DOMException('private', name);
+    });
+    await r.companion.beginCall(45).catch(r.companion.report);
+    assert.match(r.state().error, issue);
+    assert.equal(r.realtime.close.mock.callCount(), 1);
+    assert.equal(r.realtime.appendInput.mock.callCount(), 0);
+    assert.equal(r.state().call, undefined);
+    assert.equal(r.state().chat.text, '保留');
+    await r.advance(47000);
+    assert.equal(r.devices.getUserMedia.mock.callCount(), 1);
+  });
+}
+
+test('hiding during permission request closes the call and releases late capture on recall', async (t) => {
+  const r = timedConversation(t);
+  await turn();
+  const grant = Promise.withResolvers();
+  r.devices.getUserMedia.mock.mockImplementationOnce(() => grant.promise);
+  const opening = r.companion.beginCall(45);
+  await turn();
+  assert.equal(r.state().call.capture, 'requesting');
+  r.companion.visible(false);
+  await turn();
+  assert.equal(r.state().call, undefined);
+  r.companion.visible(true);
+  await turn();
+  const tracks = [Object.assign(new EventTarget(), { stop: r.captureStop })];
+  grant.resolve({ getAudioTracks: () => tracks, getTracks: () => tracks });
+  await opening;
+  assert.equal(r.captureStop.mock.callCount(), 1);
+  assert.equal(r.realtime.appendInput.mock.callCount(), 0);
+  assert.equal(r.devices.getUserMedia.mock.callCount(), 1);
+  assert.equal(r.realtime.close.mock.callCount(), 1);
+  assert.equal(r.state().call, undefined);
+  assert.equal(r.state().remainingSeconds, undefined);
+});
+
+test('terminal closed is not a new turn even for ACTION_EXECUTED', async (t) => {
+  const r = voiceConversation(t);
+  await turn();
+  await r.companion.beginCall(45);
+  const call = r.companion.call;
+  await call.submit();
+  r.events.enqueue({
+    control: r.closed.control,
+    event: { type: 'terminal', reasonCode: 'ACTION_EXECUTED' },
+  });
+  await turn();
+  assert.match(r.status(), /已结束/);
+  assert.equal(r.action(), undefined);
+  await call.startSpeaking();
+  await call.submit();
+  assert.equal(r.devices.getUserMedia.mock.callCount(), 1);
+  assert.equal(r.realtime.appendInput.mock.callCount(), 1);
+  assert.equal(r.state().remainingSeconds, undefined);
+});
+
+test('hiding the window discards a later utterance without resubmission', async (t) => {
+  const r = voiceConversation(t);
+  await turn();
+  await r.companion.beginCall(45);
+  const call = r.companion.call;
+  await call.submit();
+  await r.emit({ type: 'terminal', reasonCode: 'ACTION_EXECUTED' });
+  await call.startSpeaking();
+  r.companion.visible(false);
+  await turn();
+  assert.equal(r.captureStop.mock.callCount(), 2);
+  assert.equal(r.realtime.appendInput.mock.callCount(), 1);
+  assert.equal(r.state().call, undefined);
+  r.companion.visible(true);
+  await r.advance(46000);
+  assert.equal(r.realtime.open.mock.callCount(), 1);
+  assert.equal(r.devices.getUserMedia.mock.callCount(), 2);
+  assert.equal(r.realtime.close.mock.callCount(), 1);
 });
