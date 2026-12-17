@@ -74,6 +74,7 @@ function Panel({ view }: { view: View }) {
     history,
     view.playing ? { messageId: view.reading, turnId: display?.voiceTurnRef } : undefined,
   );
+  const showTranscript = !!display && view.visible && !call && lines.length > 0;
   const inFlight = recording !== 'idle';
   const active = Boolean(preview || display);
   const inputDisabled =
@@ -95,7 +96,7 @@ function Panel({ view }: { view: View }) {
     };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setMore(false);
     setConfirm(null);
     setUpload(null);
@@ -105,9 +106,14 @@ function Panel({ view }: { view: View }) {
     setSmile(false);
     setPortrait(false);
   }, [companion.stage]);
-  useEffect(() => {
-    if (transcript.current && !history) transcript.current.scrollTop = transcript.current.scrollHeight;
-  }, [projection?.throughSequence, history, view.caption]);
+
+  // Both views open at the newest line. Only compact captions follow
+  // subsequent events, so reading older messages keeps the scroll position.
+  const compactProjection = history ? undefined : projection;
+  useLayoutEffect(() => {
+    const pane = transcript.current;
+    if (pane) pane.scrollTop = pane.scrollHeight;
+  }, [showTranscript, display?.displayId, history, compactProjection]);
 
   useEffect(() => {
     if (!view.playing) return;
@@ -318,7 +324,7 @@ function Panel({ view }: { view: View }) {
         )}
         {display && view.visible && (
           <>
-            {!call && lines.length > 0 && (
+            {showTranscript && (
               <div data-panel className="glass captions">
                 <div ref={transcript} className={history ? 'history' : 'latest'} aria-live="polite">
                   {lines.map((line) => (
