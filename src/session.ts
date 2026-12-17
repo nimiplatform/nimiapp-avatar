@@ -153,12 +153,17 @@ export class Companion {
     let active = request.state === 'active';
     this.#set({ busy: true, error: '' });
     try {
-      if (request.format !== 'self' && request.format !== 'vrm') throw new Error('请选择本应用支持的形象');
+      if (request.format !== 'self' && request.format !== 'vrm' && request.format !== 'glb') {
+        throw new Error('请选择本应用支持的形象');
+      }
+      if (request.format !== 'vrm' && request.hasMotion) {
+        throw new Error('二维和自绘作品不能附加 VRMA');
+      }
       const work: Work | 'self' =
         request.format === 'self'
           ? 'self'
           : {
-              format: 'vrm',
+              format: request.format,
               body: (await material(client, request, 'body', signal)).buffer,
               motion: request.hasMotion
                 ? (await material(client, request, 'motion', signal)).buffer
@@ -175,6 +180,8 @@ export class Companion {
         !next.agentHandle ||
         !next.conversationAnchorId ||
         next.revision !== request.revision ||
+        next.format !== request.format ||
+        next.hasMotion !== request.hasMotion ||
         next.agentHandle !== request.agentHandle ||
         next.conversationAnchorId !== request.conversationAnchorId
       ) {
@@ -403,6 +410,26 @@ export class Companion {
     }
     void this.#visibility().catch(this.report);
   };
+
+  async transcribe(file: File, displayId: string) {
+    const { display, visible, chat } = this.#view;
+    const composer = this.chat;
+    if (
+      !display ||
+      display.displayId !== displayId ||
+      !visible ||
+      !composer ||
+      this.call ||
+      chat.pending ||
+      chat.sending
+    )
+      return;
+    await this.input?.file(file, (text) => {
+      if (this.chat !== composer || !this.#view.visible) return;
+      const existing = this.#view.chat.text;
+      composer.edit(existing ? existing + ' ' + text : text);
+    });
+  }
 
   async beginCall() {
     const { display, visible, muted } = this.#view;

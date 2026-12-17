@@ -58,6 +58,8 @@ function Panel({ view }: { view: View }) {
   const [history, setHistory] = useState(false);
   const meter = useRef<HTMLProgressElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const voiceFile = useRef<HTMLInputElement>(null);
+  const [upload, setUpload] = useState<{ file: File; displayId: string } | null>(null);
   const transcript = useRef<HTMLDivElement>(null);
   const { chat, display, preview, recording, call } = view;
   const { projection, pending } = chat;
@@ -77,11 +79,12 @@ function Panel({ view }: { view: View }) {
   const inFlight = recording !== 'idle';
   const active = Boolean(preview || display);
   const inputDisabled =
-    chat.status !== 'ready' || !!pending || inFlight || !!call || !!confirm || view.busy;
+    chat.status !== 'ready' || !!pending || inFlight || !!call || !!confirm || !!upload || view.busy;
 
   useEffect(() => {
     setMore(false);
     setConfirm(null);
+    setUpload(null);
     setHistory(false);
   }, [display?.displayId, preview, view.visible]);
   useEffect(() => {
@@ -180,6 +183,16 @@ function Panel({ view }: { view: View }) {
           )}
           {display && (
             <>
+              <small>
+                {display.format === 'glb'
+                  ? '二维 GLB · 内含倾听动作'
+                  : display.format === 'self'
+                    ? '应用自绘形象'
+                    : display.hasMotion
+                      ? 'VRM + VRMA'
+                      : 'VRM'}{' '}
+                · 作品修订 {display.revision}
+              </small>
               <button aria-pressed={display.quiet} onClick={() => run(companion.quiet(!display.quiet))}>
                 <Moon />
                 {display.quiet ? '恢复伙伴自动播报资格' : '让伙伴保持安静'}
@@ -191,6 +204,16 @@ function Panel({ view }: { view: View }) {
                 {call && !view.muted ? '并挂断' : ''}
               </button>
               {motion}
+              <button
+                disabled={inputDisabled || chat.sending}
+                onClick={() => {
+                  setMore(false);
+                  voiceFile.current?.click();
+                }}
+              >
+                <FileUp />
+                转写录音文件
+              </button>
               <button onClick={() => run(companion.refresh())}>
                 <RefreshCw />
                 重新连接会话
@@ -312,7 +335,7 @@ function Panel({ view }: { view: View }) {
                   ) : (
                     latest && (
                       <button
-                        disabled={view.muted || !!turn}
+                        disabled={view.muted || !!turn || !!upload}
                         onClick={() => setConfirm({ messageId: latest.messageId })}
                       >
                         <Volume2 />
@@ -324,6 +347,47 @@ function Panel({ view }: { view: View }) {
               </div>
             )}
             <div className="glass panel" data-panel>
+              {display.format === 'glb' && <small>二维动作已烘焙，口型不跟随实时语音。</small>}
+              <input
+                type="file"
+                hidden
+                key={display.displayId}
+                accept="audio/*"
+                ref={voiceFile}
+                aria-label="选择录音文件"
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0];
+                  if (file) setUpload({ file, displayId: display.displayId });
+                  event.currentTarget.value = '';
+                }}
+              />
+              {upload && (
+                <div className="notice">
+                  <p>
+                    将「{upload.file.name}」提交给当前伙伴的转写服务，可能使用云端并计费。最多 6
+                    MiB。结果会添加到草稿，检查后再发送。
+                  </p>
+                  <div className="row">
+                    <button onClick={() => setUpload(null)}>取消</button>
+                    <button
+                      className="primary"
+                      disabled={
+                        inFlight ||
+                        !!call ||
+                        chat.sending ||
+                        !!pending ||
+                        upload.displayId !== display.displayId
+                      }
+                      onClick={() => {
+                        run(companion.transcribe(upload.file, upload.displayId));
+                        setUpload(null);
+                      }}
+                    >
+                      转写到草稿
+                    </button>
+                  </div>
+                </div>
+              )}
               {chat.unsaved && (
                 <button onClick={() => run(companion.refresh())}>尚未保存草稿，点击重试</button>
               )}

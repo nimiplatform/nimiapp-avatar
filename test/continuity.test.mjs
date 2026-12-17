@@ -244,3 +244,53 @@ test('lost acknowledgement is checked by the original sender without sending aga
   assert.deepEqual(interrupted, [{ ...scope, expectedTurnId: 'second' }]);
   chat.close();
 });
+
+test('file transcription stages text without capturing the microphone or committing a turn', async () => {
+  const changes = [];
+  const drafts = [];
+  const request = [];
+  const capture = new VoiceInput(
+    { record: () => assert.fail('No microphone for audio files'), cancel: async () => {} },
+    {
+      transcribeVoice: async (input) => {
+        request.push(input);
+        return { text: '  海边  ' };
+      },
+    },
+    scope,
+    (state) => changes.push(state),
+  );
+  const file = new File([new Uint8Array([3, 7])], 'clip.wav', { type: 'audio/wav' });
+  await capture.file(file, (text) => drafts.push(text));
+  assert.deepEqual(changes, ['transcribing', 'idle']);
+  assert.deepEqual(drafts, ['海边']);
+  assert.equal(request.length, 1);
+  assert.equal(request[0].mimeType, 'audio/wav');
+  assert.equal(request[0].conversationAnchorId, scope.conversationAnchorId);
+  await assert.rejects(
+    capture.file(new File(['x'], 'note.txt', { type: 'text/plain' }), () => {}),
+    /6 MiB/,
+  );
+  assert.equal(request.length, 1);
+});
+
+test('cancel while reading a file suppresses upload and late edits', async () => {
+  let requested = false;
+  const capture = new VoiceInput(
+    { cancel: async () => {} },
+    {
+      transcribeVoice: async () => {
+        requested = true;
+        return { text: 'late' };
+      },
+    },
+    scope,
+    () => {},
+  );
+  const reading = capture.file(new File(['data'], 'clip.wav', { type: 'audio/wav' }), () =>
+    assert.fail('stale draft'),
+  );
+  await capture.cancel();
+  await reading;
+  assert.equal(requested, false);
+});

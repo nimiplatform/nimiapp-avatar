@@ -1,0 +1,117 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Call } from '../src/call.ts';
+import { VoiceOutput } from '../src/audio.ts';
+
+const scope = { agentHandle: 'partner', conversationAnchorId: 'anchor' };
+const control = {
+  realtimeSessionId: 'call',
+  channelId: 'spoken',
+  generation: '2',
+  backpressure: 'normal',
+  lifecycle: 'ready',
+};
+const accepted = { ack: { ok: true, reasonCode: '', actionHint: '' }, control };
+const closed = { ...accepted, control: { ...control, lifecycle: 'closed' } };
+const format = {
+  codec: 'pcm-s16le',
+  sampleRateHz: 16000,
+  channelCount: 1,
+  frameDurationMs: 20,
+  maximumFrameBytes: 640,
+};
+const opened = {
+  ...control,
+  conversationAnchorId: scope.conversationAnchorId,
+  negotiatedInputAudio: format,
+  negotiatedOutputAudio: format,
+  control,
+};
+const tick = () => new Promise((done) => setImmediate(done));
+
+test('closing a pending call releases its eventual scope without opening the mic or submitting input', async (t) => {
+  const pending = Promise.withResolvers();
+  const subscribe = t.mock.fn();
+  const appendInput = t.mock.fn();
+  const close = t.mock.fn(async () => closed);
+  const call = new Call(
+    { agentRealtime: { open: () => pending.promise, subscribe, appendInput, close } },
+    scope,
+    new VoiceOutput(() => {}),
+    () => {},
+    () => {},
+  );
+  const start = call.start().catch((error) => error);
+  const stop = call.close();
+  await tick();
+  pending.resolve(opened);
+  await Promise.all([start, stop]);
+  assert.equal(subscribe.mock.callCount(), 0);
+  assert.equal(appendInput.mock.callCount(), 0);
+  assert.equal(close.mock.callCount(), 1);
+  assert.deepEqual(close.mock.calls[0].arguments[0], {
+    agentHandle: scope.agentHandle,
+    realtimeSessionId: 'call',
+    generation: '2',
+  });
+});
+
+test('real-time interruption names the original output and retries a failed close on the same session', async (t) => {
+  const pending = Promise.withResolvers();
+  const appendInput = t.mock.fn();
+  const interruptOutput = t.mock.fn(async () => accepted);
+  const close = t.mock.fn(async () => closed);
+  close.mock.mockImplementationOnce(async () => {
+    throw Error('unconfirmed');
+  });
+  const subtitles = [];
+  let state;
+  const subscribe = async () => ({
+    async *[Symbol.asyncIterator]() {
+      yield {
+        control,
+        event: {
+          type: 'output-track',
+          outputTrackId: 'o1',
+          requestId: 'r1',
+          lifecycle: 'active',
+          reasonCode: '',
+        },
+      };
+      yield {
+        control,
+        event: { type: 'text-output', outputTrackId: 'o1', requestId: 'r1', text: 'hello', final: true },
+      };
+      await pending.promise;
+    },
+    cancel: async () => pending.resolve(),
+  });
+  const call = new Call(
+    { agentRealtime: { open: async () => opened, subscribe, appendInput, interruptOutput, close } },
+    scope,
+    new VoiceOutput(() => {}),
+    (value) => {
+      state = value;
+    },
+    (caption) => subtitles.push(caption),
+  );
+  await call.start();
+  await tick();
+  assert.deepEqual(subtitles, ['hello']);
+  assert.deepEqual(state.activeOutputTrackIds, ['o1']);
+  await call.interrupt('o1');
+  assert.equal(interruptOutput.mock.callCount(), 1);
+  assert.deepEqual(interruptOutput.mock.calls[0].arguments[0], {
+    agentHandle: scope.agentHandle,
+    realtimeSessionId: 'call',
+    generation: '2',
+    outputTrackId: 'o1',
+    interruptAgentTurn: true,
+  });
+  await assert.rejects(call.close(), /unconfirmed/);
+  assert.equal(state.closeUnconfirmed, true);
+  await call.close();
+  assert.equal(state.lifecycle, 'closed');
+  assert.deepEqual(close.mock.calls[0].arguments, close.mock.calls[1].arguments);
+  assert.equal(appendInput.mock.callCount(), 0);
+});

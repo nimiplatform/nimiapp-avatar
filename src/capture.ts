@@ -55,13 +55,43 @@ export class VoiceInput {
   }
 
   async finish(send: (text: string, signal: AbortSignal) => Promise<void>) {
-    const signal = this.#operation?.signal;
-    if (!signal || this.#state !== 'recording') return;
+    if (!this.#operation || this.#state !== 'recording') return;
+    await this.#transcribe(
+      this.#operation.signal,
+      async () => {
+        const result = await this.#port.record();
+        if (result.status !== 'recorded') throw new Error('未收到有效录音');
+        return result;
+      },
+      send,
+    );
+  }
+
+  async file(file: File, append: (text: string) => void) {
+    if (this.#state !== 'idle') return;
+    if (!file.type.startsWith('audio/') || !file.size || file.size > 6 * 1024 * 1024) {
+      throw new Error('请选择不超过 6 MiB 的录音文件');
+    }
+    this.#operation = new AbortController();
+    await this.#transcribe(
+      this.#operation.signal,
+      async () => ({
+        mimeType: file.type,
+        bytes: new Uint8Array(await file.arrayBuffer()),
+      }),
+      append,
+    );
+  }
+
+  async #transcribe(
+    signal: AbortSignal,
+    read: () => Promise<{ mimeType: string; bytes: Uint8Array }>,
+    accept: (text: string, signal: AbortSignal) => void | Promise<void>,
+  ) {
     this.#update('transcribing');
     try {
-      const result = await this.#port.record();
+      const result = await read();
       if (signal.aborted) return;
-      if (result.status !== 'recorded') throw new Error('未收到有效录音');
       const { text } = await this.#client.transcribeVoice(
         {
           ...this.#scope,
@@ -73,7 +103,7 @@ export class VoiceInput {
       );
       if (signal.aborted) return;
       if (!text.trim()) throw new Error('未识别到说话内容');
-      await send(text.trim(), signal);
+      await accept(text.trim(), signal);
     } catch (error) {
       if (!signal.aborted) throw error;
     } finally {

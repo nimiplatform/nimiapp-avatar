@@ -7,16 +7,16 @@ carriers:
 locales:
   en:
     display_name: Nimi Avatar
-    summary: Open a partner on your desktop. Chat, talk or preview a VRM character with a listening animation.
+    summary: Open a partner on your desktop. Chat or talk with a VRM character or an animated 2D GLB.
   zh:
     display_name: Nimi Avatar
-    summary: 让伙伴在桌面上陪你聊天、说话，也能预览 VRM 角色和倾听动作。
+    summary: 让伙伴在桌面上陪你聊天、说话，使用 VRM 或带倾听动作的二维 GLB 形象。
 surface_tone: auto
 app_access:
   - runtime.consume
   - agent.local
   - agent.embodiment
-embodiment_formats: [vrm, vrma, self]
+embodiment_formats: [vrm, vrma, glb, self]
 storage_policy:
   kind: nimi-mediated-default
 build:

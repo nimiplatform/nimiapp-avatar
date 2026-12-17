@@ -15,7 +15,7 @@ function subscription() {
   };
 }
 
-function receiverTest(t, onRelease) {
+function receiverTest(t, onRelease, work = { format: 'self', hasMotion: false }) {
   const lifetime = new AbortController();
   const actions = [];
   const successor = Promise.withResolvers();
@@ -28,7 +28,7 @@ function receiverTest(t, onRelease) {
     displayId,
     state,
     revision: '5',
-    format: 'self',
+    ...work,
     quiet,
     canPlay: !quiet,
     autoplay: true,
@@ -41,6 +41,7 @@ function receiverTest(t, onRelease) {
     },
     receive: async (input) => {
       actions.push(input);
+      if (input.action === 'read') return { ...current('prepare'), total: 2, data: Uint8Array.of(7, 9) };
       if (input.action === 'release') {
         onRelease?.();
         return current('released');
@@ -95,13 +96,16 @@ function receiverTest(t, onRelease) {
   });
   const first = stage();
   const next = stage();
-  t.mock.method(Stage, 'prepare', async () => (displayId === 'd1' ? first : successor.promise));
+  const prepare = t.mock.method(Stage, 'prepare', async () =>
+    displayId === 'd1' ? first : successor.promise,
+  );
   companion.connect(scope);
   return {
     actions,
     companion,
     first,
     next,
+    prepare,
     successor,
     lifetime,
     state: () => state,
@@ -205,4 +209,24 @@ test('an uncertain old stop is not reported as automatic playback', async (t) =>
   assert.match(r.state().error, /未确认/);
   assert.equal(r.state().playing, false);
   r.lifetime.abort();
+});
+
+test('receiving a GLB consumes only the approved body and activates its embedded work', async (t) => {
+  const r = receiverTest(t, undefined, { format: 'glb', hasMotion: false });
+  await turn();
+  assert.equal(r.state().display.format, 'glb');
+  assert.deepEqual(
+    r.actions.filter((input) => input.action === 'read'),
+    [{ action: 'read', displayId: 'd1', material: 'body', offset: 0 }],
+  );
+  assert.deepEqual(r.prepare.mock.calls[0].arguments, [
+    { format: 'glb', body: Uint8Array.of(7, 9).buffer, motion: undefined },
+  ]);
+});
+
+test('reject a mixed GLB and VRMA handoff without reading or activating materials', async (t) => {
+  const r = receiverTest(t, undefined, { format: 'glb', hasMotion: true });
+  await turn();
+  assert.equal(r.state().display, undefined);
+  assert.deepEqual(r.actions, [{ action: 'poll' }, { action: 'reject', displayId: 'd1' }]);
 });

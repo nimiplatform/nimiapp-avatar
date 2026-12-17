@@ -365,3 +365,8 @@ form + .row {
     margin-top: 10px;
   }
 }
+
+/* Leave the character's feet above the two-line conversation tray. */
+body:has(.captions) #stage:has(canvas:not(.portrait)) {
+  bottom: min(235px, 41vh);
+}

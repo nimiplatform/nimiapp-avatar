@@ -52,6 +52,7 @@ export class Stage {
 
   portrait(enabled: boolean) {
     this.#portrait = enabled;
+    this.canvas.classList.toggle('portrait', enabled);
     this.resize(this.canvas.clientWidth, this.canvas.clientHeight);
   }
 

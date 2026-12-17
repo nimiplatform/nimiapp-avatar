@@ -12,7 +12,7 @@ Open Nimi Home with Developer Mode enabled. Run `pnpm dev -- --list-registration
 
 ## Models and tests
 
-The open renderer uses Three.js and pixiv three-vrm with three-vrm-animation. It includes one procedural character. No downloaded model, Cubism Core, Framework or Studio checkout is needed. Preview a self-contained VRM file, a VRM 1.0 body paired with one LINEAR listening VRMA, or a layered GLB with a Listening morph animation. The GLB path plays the baked action locally. Only VRM, VRMA and the App's own character are declared as Home receiver capabilities.
+The open renderer uses Three.js and pixiv three-vrm with three-vrm-animation. It includes one procedural character. No downloaded model, Cubism Core, Framework or Studio checkout is needed. Preview a self-contained VRM file, a VRM 1.0 body paired with one LINEAR listening VRMA, or a layered GLB with a Listening morph animation. Home can deliver a standalone 2D GLB with an embedded Listening morph animation. Playback preserves baked expressions and movement without independent lip sync.
 
 Run `pnpm test` with `AVATAR_VRM` and `AVATAR_VRMA` pointing to the authorized VRM 1.0 listening comparison pair for the geometry test. Set `AVATAR_GLB` for the 2D sample. The comparison checks the second eyelid closure at 2.27 seconds on a PNG-textured body with bone-based gaze. Both asset tests report a skip if their local inputs are absent.
 
