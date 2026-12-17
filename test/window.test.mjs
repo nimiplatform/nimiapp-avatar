@@ -95,8 +95,8 @@ function windowTest(t, areas) {
         y + height / 2 < a.y + a.height,
     ) ?? areas[0];
   const sender = panel.webContents;
-  const send = (action, change) =>
-    ipcMain.emit('avatar:panel', { sender, senderFrame: sender.mainFrame, ...change }, action);
+  const send = (action, change, ...args) =>
+    ipcMain.emit('avatar:panel', { sender, senderFrame: sender.mainFrame, ...change }, action, ...args);
   attachPanel(panel, (url) => url === 'app');
   t.after(() => panel.emit('closed'));
   return {
@@ -122,11 +122,11 @@ for (const neighbor of [
     const areas = [primary, neighbor];
     const { send, bounds, cursor } = windowTest(t, areas);
     const { x, y } = neighbor.workArea;
-    send('grab');
+    send('grab', {}, 7);
     cursor.x = x + 300;
     cursor.y = y + 130;
-    send('move');
-    send('drop');
+    send('move', {}, 7, cursor.x - 180, cursor.y - 144);
+    send('drop', {}, 7);
     assert.deepEqual(bounds(), { x: x + 180, y: y + 56, width: 410, height: 680 });
     send('smaller');
     assert.deepEqual(bounds(), { x: x + 211, y: y + 158, width: 349, height: 578 });
@@ -134,10 +134,10 @@ for (const neighbor of [
     send('larger', { senderFrame: {} });
     assert.deepEqual(bounds(), before);
     send('hide');
-    send('grab');
+    send('grab', {}, 7);
     areas.pop();
     screen.emit('display-removed');
-    send('move');
+    send('move', {}, 7, 100, 120);
     send('recall');
     assert.ok(bounds().x >= 0 && bounds().x + 349 <= 1440);
     assert.ok(bounds().y >= 30 && bounds().y + 578 <= 870);
@@ -178,14 +178,14 @@ test('wake and unlock are independent and neither restores a user-hidden window'
 test('a pending move cannot pull a refitted window back onto a disconnected monitor', (t) => {
   const areas = [primary, { scaleFactor: 1, workArea: { x: -1900, y: -10, width: 1900, height: 1000 } }];
   const { send, cursor, bounds } = windowTest(t, areas);
-  send('grab');
+  send('grab', {}, 7);
   cursor.x = -900;
-  send('move');
+  send('move', {}, 7, -1080, 0);
   areas.pop();
   screen.emit('display-removed');
   const refitted = bounds();
   cursor.x = 1;
-  send('move');
+  send('move', {}, 7, -179, 0);
   assert.deepEqual(bounds(), refitted);
 });
 
@@ -253,10 +253,10 @@ test('a keyboard move never interrupts dragging or recalls a hidden display, and
   const small = { id: 32, scaleFactor: 1.25, workArea: { x: 1440, y: 40, width: 380, height: 570 } };
   const { send, bounds } = windowTest(t, [retina, small]);
   const start = bounds();
-  send('grab');
+  send('grab', {}, 7);
   send('next-screen');
   assert.deepEqual(bounds(), start);
-  send('drop');
+  send('drop', {}, 7);
   send('hide');
   send('next-screen');
   assert.deepEqual(bounds(), start);
@@ -302,13 +302,13 @@ test('work area snap recomputes the released pointer and a subsequent hide cance
   const { panel, send, cursor, bounds, pointers, messages } = windowTest(t, [primary]);
   await placed();
   pointers.length = 0;
-  send('grab');
+  send('grab', {}, 7);
   cursor.x = 1300;
-  send('move');
+  send('move', {}, 7, 1120, 0);
   panel.emit('moved');
   await placed();
   assert.equal(pointers.length, 0);
-  send('drop');
+  send('drop', {}, 7);
   await placed();
   assert.equal(bounds().x, 1030);
   assert.equal(pointers.length, 1);
@@ -319,4 +319,50 @@ test('work area snap recomputes the released pointer and a subsequent hide cance
   await placed();
   assert.equal(pointers.length, 1);
   assert.deepEqual(messages, [false]);
+});
+
+test('delayed IPC reads the window origin only once, regardless of the later cursor location', (t) => {
+  const { send, bounds } = windowTest(t, [primary]);
+  send('grab', {}, 7);
+  send('move', {}, 7, 43, -17);
+  assert.deepEqual(bounds(), { x: 103, y: 53, width: 410, height: 680 });
+  send('move', {}, 7, 101, -25);
+  send('drop', {}, 7);
+  assert.deepEqual(bounds(), { x: 161, y: 45, width: 410, height: 680 });
+});
+
+test('only a visible trusted grab can apply finite in-desktop offsets for its own pointer', (t) => {
+  const { send, bounds, panel } = windowTest(t, [primary]);
+  const original = bounds();
+  send('move', {}, 7, 12, 23);
+  send('grab', { senderFrame: {} }, 7);
+  send('move', {}, 7, 12, 23);
+  assert.deepEqual(bounds(), original);
+  send('grab', {}, 7);
+  send('grab', {}, 9);
+  send('drop', {}, 9);
+  send('move', {}, 9, 60, 30);
+  send('move', { senderFrame: {} }, 7, 60, 30);
+  for (const bad of [
+    null,
+    undefined,
+    false,
+    '20',
+    {},
+    NaN,
+    Infinity,
+    3.5,
+    Number.MAX_SAFE_INTEGER,
+    1e9,
+    -1e9,
+  ]) {
+    send('move', {}, 7, bad, 30);
+    send('move', {}, 7, 20, bad);
+  }
+  assert.deepEqual(bounds(), original);
+  send('move', {}, 7, 100, 30);
+  assert.equal(bounds().x, 160);
+  panel.emit('blur');
+  send('move', {}, 7, 122, 45);
+  assert.equal(bounds().x, 160);
 });

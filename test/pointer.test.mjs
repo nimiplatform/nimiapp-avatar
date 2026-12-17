@@ -7,6 +7,7 @@ import { Box3, Group, Vector3 } from 'three';
 function pointer(t) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const calls = [];
+  const commands = [];
   const listeners = {};
   const observe = (type, callback) => {
     (listeners[type] ??= []).push(callback);
@@ -20,7 +21,15 @@ function pointer(t) {
     closest() {
       return null;
     }
-    setPointerCapture() {}
+    setPointerCapture(id) {
+      this.capture = id;
+    }
+    hasPointerCapture(id) {
+      return this.capture === id;
+    }
+    releasePointerCapture() {
+      this.capture = undefined;
+    }
   }
   const canvas = new Canvas();
   let under = canvas;
@@ -28,7 +37,10 @@ function pointer(t) {
   globalThis.HTMLCanvasElement = Canvas;
   globalThis.window = {
     avatarWindow: {
-      control: (value) => calls.push(value),
+      control: (...payload) => {
+        commands.push(payload);
+        calls.push(payload[0]);
+      },
       observe: (callback) => observe('visibility', callback),
       observePointer: (callback) => observe('sample', callback),
     },
@@ -55,6 +67,7 @@ function pointer(t) {
   const move = (target = under) => dispatch('mousemove', { clientX: 75, clientY: 111, target, buttons: 0 });
   return {
     calls,
+    commands,
     move,
     stage,
     canvas,
@@ -104,6 +117,7 @@ test('dragging keeps capture across transparent pixels and does not trigger a cl
   const p = pointer(t);
   const start = {
     target: p.canvas,
+    isTrusted: true,
     button: 0,
     pointerId: 5,
     clientX: 40,
@@ -115,8 +129,8 @@ test('dragging keeps capture across transparent pixels and does not trigger a cl
   p.dispatch('pointerdown', start);
   p.show(false);
   t.mock.timers.tick(500);
-  p.dispatch('mousemove', { ...start, screenX: 804, buttons: 1 });
-  p.dispatch('pointerup', start);
+  p.dispatch('pointermove', { ...start, screenX: 804, buttons: 1 });
+  p.dispatch('pointerup', { ...start, screenX: 804 });
   assert.deepEqual(p.calls.slice(0, 3), ['grab', 'move', 'drop']);
   assert.equal(p.stage.actor.play.mock.callCount(), 0);
   p.show(true);
@@ -223,4 +237,112 @@ test('placement samples refresh a resting point but cannot overwrite a newer mou
   const n = p.stage.hit.mock.callCount();
   t.mock.timers.tick(400);
   assert.equal(p.stage.hit.mock.callCount(), n);
+});
+
+function down(p) {
+  const event = {
+    target: p.canvas,
+    button: 0,
+    buttons: 1,
+    pointerId: 7,
+    isTrusted: true,
+    clientX: 210,
+    clientY: 351,
+    screenX: -200,
+    screenY: 560,
+  };
+  p.dispatch('pointerdown', event);
+  return event;
+}
+
+test('a coalesced drag uses pointerup even when the only movement has no pressed buttons', (t) => {
+  const p = pointer(t);
+  const start = down(p);
+  const end = { ...start, buttons: 0, screenX: -99, screenY: 489 };
+  p.dispatch('pointermove', end);
+  p.dispatch('mousemove', { ...end, screenX: -100 });
+  assert.equal(p.calls.includes('drop'), false);
+  p.dispatch('pointerup', end);
+  assert.deepEqual(p.commands, [
+    ['grab', 7],
+    ['move', 7, 101, -71],
+    ['drop', 7],
+  ]);
+  assert.equal(p.stage.actor.play.mock.callCount(), 0);
+});
+
+test('a release with no intermediate event still moves instead of triggering the actor', (t) => {
+  const p = pointer(t);
+  const start = down(p);
+  p.dispatch('pointerup', { ...start, buttons: 0, screenX: -184.6, screenY: 529.2 });
+  assert.deepEqual(p.commands, [
+    ['grab', 7],
+    ['move', 7, 15, -31],
+    ['drop', 7],
+  ]);
+  assert.equal(p.stage.actor.play.mock.callCount(), 0);
+});
+
+test('only the captured pointer drives the window and every sample is relative to the initial press', (t) => {
+  const p = pointer(t);
+  const start = down(p);
+  const other = { ...start, pointerId: 11, screenX: 550 };
+  for (const event of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture'])
+    p.dispatch(event, other);
+  p.dispatch('pointermove', { ...start, screenX: -180 });
+  p.dispatch('pointermove', { ...start, screenX: -161 });
+  p.dispatch('pointerup', { ...start, buttons: 0, screenX: -130, screenY: 571 });
+  assert.deepEqual(p.commands, [
+    ['grab', 7],
+    ['move', 7, 20, 0],
+    ['move', 7, 39, 0],
+    ['move', 7, 70, 11],
+    ['drop', 7],
+  ]);
+  assert.equal(p.stage.actor.play.mock.callCount(), 0);
+});
+
+for (const event of ['pointercancel', 'lostpointercapture', 'blur']) {
+  test(event + ' ends the gesture without accepting subsequent motion or playing', (t) => {
+    const p = pointer(t);
+    const start = down(p);
+    p.dispatch(event, start);
+    p.dispatch('pointermove', { ...start, screenX: 60 });
+    p.dispatch('pointerup', { ...start, screenX: 60, buttons: 0 });
+    assert.deepEqual(p.commands, [
+      ['grab', 7],
+      ['drop', 7],
+    ]);
+    assert.equal(p.stage.actor.play.mock.callCount(), 0);
+  });
+}
+
+test('returning to the origin still ends a drag and never plays the actor', (t) => {
+  const p = pointer(t);
+  const start = down(p);
+  p.dispatch('pointermove', { ...start, screenX: -155 });
+  p.dispatch('pointerup', { ...start, buttons: 0 });
+  assert.deepEqual(p.commands, [
+    ['grab', 7],
+    ['move', 7, 45, 0],
+    ['move', 7, 0, 0],
+    ['drop', 7],
+  ]);
+  assert.equal(p.stage.actor.play.mock.callCount(), 0);
+});
+
+test('an untrusted canvas gesture cannot open a native drag', (t) => {
+  const p = pointer(t);
+  p.dispatch('pointerdown', {
+    target: p.canvas,
+    button: 0,
+    buttons: 1,
+    pointerId: 7,
+    isTrusted: false,
+    clientX: 210,
+    clientY: 351,
+    screenX: 250,
+    screenY: 130,
+  });
+  assert.deepEqual(p.commands, []);
 });

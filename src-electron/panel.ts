@@ -3,7 +3,7 @@ import { adjacentScale, companionBounds, moveBetweenWorkAreas, type WindowScale 
 
 export function attachPanel(panel: BrowserWindow, trusted: (url: string) => boolean) {
   let scale: WindowScale = 1;
-  let dragging: { dx: number; dy: number } | undefined;
+  let dragging: { pointerId: number; origin: Electron.Rectangle } | undefined;
   let suspended = false;
   let locked = false;
   const visible = () => !suspended && !locked && panel.isVisible() && !panel.isMinimized();
@@ -90,17 +90,46 @@ export function attachPanel(panel: BrowserWindow, trusted: (url: string) => bool
     panel.setBounds(moveBetweenWorkAreas(bounds, current.workArea, next.workArea, scale));
     refreshPointer();
   }
-  function move() {
-    if (!dragging) return;
-    const cursor = screen.getCursorScreenPoint();
-    panel.setPosition(cursor.x - dragging.dx, cursor.y - dragging.dy);
+  function move(pointerId: unknown, dx: unknown, dy: unknown) {
+    if (!dragging || dragging.pointerId !== pointerId || !visible()) return;
+    if (
+      typeof dx !== 'number' ||
+      !Number.isSafeInteger(dx) ||
+      typeof dy !== 'number' ||
+      !Number.isSafeInteger(dy)
+    )
+      return;
+    // Always apply the total displacement from the original grab. A delayed
+    // IPC sequence must not collapse into a single sample of the OS cursor.
+    const { origin } = dragging;
+    const x = origin.x + dx,
+      y = origin.y + dy;
+    if (
+      !screen
+        .getAllDisplays()
+        .some(
+          ({ workArea: area }) =>
+            x < area.x + area.width &&
+            x + origin.width > area.x &&
+            y < area.y + area.height &&
+            y + origin.height > area.y,
+        )
+    )
+      return;
+    panel.setPosition(x, y);
   }
   function end() {
     if (!dragging) return;
     dragging = undefined;
     fit();
   }
-  const command = (event: Electron.IpcMainEvent, action: unknown) => {
+  const command = (
+    event: Electron.IpcMainEvent,
+    action: unknown,
+    pointerId?: unknown,
+    dx?: unknown,
+    dy?: unknown,
+  ) => {
     if (
       panel.isDestroyed() ||
       event.sender !== panel.webContents ||
@@ -143,17 +172,23 @@ export function attachPanel(panel: BrowserWindow, trusted: (url: string) => bool
         fit();
         break;
       case 'grab': {
-        if (ignored || !visible()) return;
-        const cursor = screen.getCursorScreenPoint();
-        const [x, y] = panel.getPosition();
-        dragging = { dx: cursor.x - x, dy: cursor.y - y };
+        if (
+          dragging ||
+          ignored ||
+          !visible() ||
+          typeof pointerId !== 'number' ||
+          !Number.isSafeInteger(pointerId) ||
+          pointerId < 0
+        )
+          return;
+        dragging = { pointerId, origin: panel.getBounds() };
         break;
       }
       case 'move':
-        move();
+        move(pointerId, dx, dy);
         break;
       case 'drop':
-        end();
+        if (dragging?.pointerId === pointerId) end();
         break;
       case 'quit':
         panel.close();

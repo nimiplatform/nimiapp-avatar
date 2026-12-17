@@ -10,9 +10,6 @@ declare global {
           | 'pass'
           | 'hide'
           | 'recall'
-          | 'grab'
-          | 'move'
-          | 'drop'
           | 'pin'
           | 'unpin'
           | 'larger'
@@ -20,6 +17,8 @@ declare global {
           | 'next-screen'
           | 'quit',
       ): void;
+      control(action: 'grab' | 'drop', pointerId: number): void;
+      control(action: 'move', pointerId: number, dx: number, dy: number): void;
       observePointer(
         listener: (cursor: { x: number; y: number } | undefined, sampledAt: number) => void,
       ): () => void;
@@ -54,6 +53,7 @@ export function bindPointer(stage: () => Stage | undefined) {
   window.addEventListener(
     'pointerdown',
     (event) => {
+      if (dragging) return;
       movingCenter = event.target === shell;
       if (movingCenter) {
         window.clearTimeout(settled);
@@ -72,10 +72,15 @@ export function bindPointer(stage: () => Stage | undefined) {
   };
   window.addEventListener('pointerup', centerDrop, true);
   window.addEventListener('pointercancel', centerDrop, true);
-  let dragging = false,
-    moved = false,
-    startX = 0,
-    startY = 0;
+  let dragging:
+    | {
+        pointerId: number;
+        canvas: HTMLCanvasElement;
+        x: number;
+        y: number;
+        last?: { dx: number; dy: number };
+      }
+    | undefined;
   let interactive = true;
   let visible = true;
   let hoverTimer: number | undefined;
@@ -112,46 +117,63 @@ export function bindPointer(stage: () => Stage | undefined) {
     const current = stage();
     return current && event.target === current.canvas && current.hit(event.clientX, event.clientY);
   };
+  // Forwarded hover events still work on transparent pixels. Only the
+  // captured pointer stream owns the gesture, never compatibility mouse events.
   window.addEventListener('mousemove', (event) => {
     lastPointerAt = Date.now();
-    if (movingCenter) return;
-    if (dragging) {
-      if (!event.buttons) {
-        drop();
-        probe(event.clientX, event.clientY);
-        return;
-      }
-      if (!moved) moved = Math.hypot(event.screenX - startX, event.screenY - startY) > 4;
-      if (moved) native.control('move');
-      return;
-    }
-    probe(event.clientX, event.clientY);
+    if (!dragging) probe(event.clientX, event.clientY);
   });
   window.addEventListener('pointerdown', (event) => {
-    if (!visible || event.button !== 0 || !body(event)) return;
+    if (!event.isTrusted || dragging || !visible || event.button !== 0 || !body(event)) return;
     stopHover();
     change(true);
-    (event.target as HTMLCanvasElement).setPointerCapture(event.pointerId);
-    startX = event.screenX;
-    startY = event.screenY;
-    moved = false;
-    dragging = true;
-    native.control('grab');
+    const canvas = event.target as HTMLCanvasElement;
+    canvas.setPointerCapture(event.pointerId);
+    dragging = { pointerId: event.pointerId, canvas, x: event.screenX, y: event.screenY };
+    native.control('grab', event.pointerId);
   });
 
   function drop() {
     if (!dragging) return;
-    dragging = false;
-    native.control('drop');
+    const { canvas, pointerId } = dragging;
+    dragging = undefined;
+    native.control('drop', pointerId);
+    if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
   }
 
+  function sample(event: PointerEvent) {
+    const current = dragging;
+    if (!current || event.pointerId !== current.pointerId || !event.isTrusted) return;
+    if (stage()?.canvas !== current.canvas) {
+      drop();
+      return;
+    }
+    // screenX/Y provide a stable DIP delta even after the window itself moves.
+    const dx = Math.round(event.screenX - current.x),
+      dy = Math.round(event.screenY - current.y);
+    if (!current.last && Math.hypot(dx, dy) <= 4) return;
+    if (current.last?.dx === dx && current.last.dy === dy) return;
+    current.last = { dx, dy };
+    native.control('move', current.pointerId, dx, dy);
+  }
+  window.addEventListener('pointermove', (event) => {
+    if (event.buttons & 1) sample(event);
+  });
   window.addEventListener('pointerup', (event) => {
+    if (!event.isTrusted || dragging?.pointerId !== event.pointerId) return;
+    // A fast drag may deliver no pressed move at all. Sample before releasing.
+    sample(event);
     if (!dragging) return;
+    const click = !dragging.last && event.button === 0 && body(event);
     drop();
-    if (!moved && body(event)) stage()?.actor.play();
+    if (click) stage()?.actor.play();
     probe(event.clientX, event.clientY);
   });
-  window.addEventListener('pointercancel', drop);
+  const cancel = (event: PointerEvent) => {
+    if (dragging?.pointerId === event.pointerId) drop();
+  };
+  window.addEventListener('pointercancel', cancel);
+  window.addEventListener('lostpointercapture', cancel);
   window.addEventListener('blur', drop);
   window.addEventListener('blur', centerDrop);
   native.observe((next, cursor) => {

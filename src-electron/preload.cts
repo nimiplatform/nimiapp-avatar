@@ -4,7 +4,11 @@ import { installNimiElectronRuntimeBridge } from '@nimiplatform/kit/shell/electr
 installNimiElectronRuntimeBridge({ contextBridge, ipcRenderer });
 type Cursor = { x: number; y: number };
 contextBridge.exposeInMainWorld('avatarWindow', {
-  control: (action: string) => ipcRenderer.send('avatar:panel', action),
+  control: (action: string, pointerId?: number, dx?: number, dy?: number) => {
+    if (action === 'move') ipcRenderer.send('avatar:panel', action, pointerId, dx, dy);
+    else if (action === 'grab' || action === 'drop') ipcRenderer.send('avatar:panel', action, pointerId);
+    else ipcRenderer.send('avatar:panel', action);
+  },
   observePointer: (onChange: (cursor: Cursor | undefined, sampledAt: number) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, cursor: Cursor | undefined, sampledAt: number) =>
       onChange(cursor, sampledAt);
