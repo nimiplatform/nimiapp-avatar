@@ -6,6 +6,8 @@ import type { NimiLocalAppConversationClient } from '@nimiplatform/sdk/app';
 
 export type Recording = 'idle' | 'requesting' | 'recording' | 'transcribing';
 
+export class RecordingError extends Error {}
+
 export class VoiceInput {
   #port: AppConversationHostPort['voiceInput'];
   #client: Pick<NimiLocalAppConversationClient, 'transcribeVoice'>;
@@ -40,15 +42,18 @@ export class VoiceInput {
       const result = await this.#port.record();
       if (operation.signal.aborted) return;
       if (result.status !== 'recording') {
-        throw new Error(
-          result.status === 'unavailable' && result.reasonCode === 'MICROPHONE_PERMISSION_DENIED'
-            ? '未获麦克风权限。请在系统隐私设置允许 Nimi Avatar 使用麦克风'
-            : '无法开始录音，请检查麦克风是否可用',
-        );
+        if (result.status === 'unavailable') {
+          if (result.reasonCode === 'MICROPHONE_PERMISSION_DENIED')
+            throw new RecordingError('未获麦克风权限。请在系统隐私设置允许 Nimi Avatar 使用麦克风。');
+          if (result.reasonCode === 'MICROPHONE_DEVICE_UNAVAILABLE')
+            throw new RecordingError('未检测到可用麦克风。请检查设备连接后重新录制。');
+        }
+        throw new RecordingError('无法开始录音，请检查麦克风是否可用。');
       }
       this.#update('recording');
     } catch (error) {
       if (operation.signal.aborted) return;
+      this.#operation = undefined;
       this.#update('idle');
       throw error;
     }
@@ -60,7 +65,9 @@ export class VoiceInput {
       this.#operation.signal,
       async () => {
         const result = await this.#port.record();
-        if (result.status !== 'recorded') throw new Error('未收到有效录音');
+        if (result.status === 'unavailable' && result.reasonCode === 'MICROPHONE_UNAVAILABLE')
+          throw new RecordingError('录音中断，本次录音已丢弃。请检查麦克风权限和连接后重新录制。');
+        if (result.status !== 'recorded') throw new RecordingError('未收到有效录音，请重新录制。');
         return result;
       },
       send,
@@ -113,7 +120,10 @@ export class VoiceInput {
       }
       throw error;
     } finally {
-      if (!signal.aborted) this.#update('idle');
+      if (!signal.aborted) {
+        this.#operation = undefined;
+        this.#update('idle');
+      }
     }
   }
 

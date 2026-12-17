@@ -384,3 +384,25 @@ test('a suspended playback write cannot outlive its exact track or affect a new 
   assert.deepEqual(playing, [true, false]);
   await port.close();
 });
+
+test('device interruption discards the recording without transcribing or submitting', async (t) => {
+  const states = [];
+  const record = t.mock.fn(async () => ({
+    status: 'unavailable',
+    reasonCode: 'MICROPHONE_UNAVAILABLE',
+    message: 'private',
+  }));
+  record.mock.mockImplementationOnce(async () => ({ status: 'recording' }));
+  const transcribeVoice = t.mock.fn();
+  const capture = new VoiceInput({ record, cancel: async () => {} }, { transcribeVoice }, scope, (state) =>
+    states.push(state),
+  );
+  const send = t.mock.fn();
+  await capture.start();
+  await assert.rejects(capture.finish(send), /中断.*丢弃.*重新录/);
+  await capture.finish(send);
+  assert.equal(states.at(-1), 'idle');
+  assert.equal(record.mock.callCount(), 2);
+  assert.equal(transcribeVoice.mock.callCount(), 0);
+  assert.equal(send.mock.callCount(), 0);
+});

@@ -307,6 +307,15 @@ test('only the call open maps rate limits and clears an earlier unrelated failur
 
 // Keep the real Kit session and its negotiated framing. Only the device
 // boundary and remote service are replaced in these offline tests.
+function audioStream(stop, track = new EventTarget()) {
+  const tracks = [Object.assign(track, { readyState: 'live', stop })];
+  return Object.assign(new EventTarget(), {
+    active: true,
+    getAudioTracks: () => tracks,
+    getTracks: () => tracks,
+  });
+}
+
 function timedConversation(t) {
   const r = receiverTest(t);
   let now = 0;
@@ -321,8 +330,7 @@ function timedConversation(t) {
   const devices = {
     getUserMedia: t.mock.fn(async ({ audio }) => {
       requestedRates.push(audio.sampleRate.ideal);
-      const tracks = [Object.assign(lost, { stop: captureStop })];
-      return { getAudioTracks: () => tracks, getTracks: () => tracks };
+      return audioStream(captureStop, requestedRates.length === 1 ? lost : new EventTarget());
     }),
   };
   const node = () => ({ connect() {}, disconnect() {} });
@@ -1062,8 +1070,7 @@ test('hiding during permission request closes the call and releases late capture
   assert.equal(r.state().call, undefined);
   r.companion.visible(true);
   await turn();
-  const tracks = [Object.assign(new EventTarget(), { stop: r.captureStop })];
-  grant.resolve({ getAudioTracks: () => tracks, getTracks: () => tracks });
+  grant.resolve(audioStream(r.captureStop));
   await opening;
   assert.equal(r.captureStop.mock.callCount(), 1);
   assert.equal(r.realtime.appendInput.mock.callCount(), 0);
@@ -1681,4 +1688,50 @@ test('a lost acknowledgement can be retried on the same display without being ha
   assert.deepEqual(port.receipts, ['d1', 'd1']);
   assert.equal(r.state().error, '');
   assert.equal(r.first.dispose.mock.callCount(), 1);
+});
+
+test('explicit recording retry clears only an earlier capture error and never retries itself', async (t) => {
+  const r = receiverTest(t);
+  await turn();
+  const trackStop = t.mock.fn();
+  const getUserMedia = t.mock.fn(async () => {
+    return audioStream(trackStop);
+  });
+  getUserMedia.mock.mockImplementationOnce(async () => {
+    throw new DOMException('private', 'NotAllowedError');
+  });
+  navigator.mediaDevices = { getUserMedia };
+  globalThis.MediaRecorder = class extends EventTarget {
+    state = 'inactive';
+    start() {
+      this.state = 'recording';
+    }
+    stop() {
+      this.state = 'inactive';
+      this.onstop?.();
+    }
+  };
+  t.after(() => {
+    delete navigator.mediaDevices;
+    delete globalThis.MediaRecorder;
+  });
+  r.companion.chat.edit('保留');
+  const start = () => r.companion.input.start().catch(r.companion.report);
+  await start();
+  await r.poll();
+  assert.match(r.state().error, /麦克风权限/);
+  assert.doesNotMatch(r.state().error, /private/);
+  assert.equal(r.state().recording, 'idle');
+  assert.equal(getUserMedia.mock.callCount(), 1);
+  await start();
+  assert.equal(r.state().recording, 'recording');
+  assert.equal(r.state().error, '');
+  await r.companion.input.cancel();
+  r.companion.report(Error('旧窗口停声未确认'));
+  await start();
+  assert.equal(r.state().error, '旧窗口停声未确认');
+  await r.companion.input.cancel();
+  assert.equal(trackStop.mock.callCount(), 2);
+  assert.equal(r.state().chat.text, '保留');
+  assert.equal(r.state().chat.pending, null);
 });

@@ -6,7 +6,7 @@ import {
 } from '@nimiplatform/kit/features/chat/headless';
 import { observeAppearance } from './appearance.ts';
 import { VoiceOutput } from './audio.ts';
-import { VoiceInput, type Recording } from './capture.ts';
+import { VoiceInput, RecordingError, type Recording } from './capture.ts';
 import { latestReadableId } from './captions.ts';
 import { Call, type CallLimit, type CallState } from './call.ts';
 import { Conversation, newChat, type Chat } from './conversation.ts';
@@ -95,6 +95,7 @@ export class Companion {
   #lastVisibility = Promise.resolve();
   #stopped = false;
   #connectionIssue = '';
+  #recordingError = false;
 
   constructor(target: HTMLElement, notify: (change: View) => void) {
     this.#target = target;
@@ -106,9 +107,13 @@ export class Companion {
     this.#notify(this.#view);
   }
   report = (reason: unknown) => {
+    this.#recordingError = reason instanceof RecordingError;
     this.#set({ error: reason instanceof Error ? reason.message : String(reason) });
   };
-  dismiss = () => this.#set({ error: '' });
+  dismiss = () => {
+    this.#recordingError = false;
+    this.#set({ error: '' });
+  };
 
   connect(scope: NimiAppScope | null) {
     if (this.#stopped || this.#scope === (scope ?? undefined)) return;
@@ -316,7 +321,9 @@ export class Companion {
         scope.client.conversation,
         bound,
         (recording) => {
-          if (!lease.signal.aborted) this.#set({ recording });
+          if (lease.signal.aborted) return;
+          if (recording === 'requesting' && this.#recordingError) this.dismiss();
+          this.#set({ recording });
         },
       );
       void this.chat.open().catch((error) => {
