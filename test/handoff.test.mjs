@@ -1188,3 +1188,199 @@ test('late text and terminal while interrupt is pending cannot reopen or complet
   await call.startSpeaking();
   assert.equal(r.state().call.caption, undefined);
 });
+
+function slowDraft(t, setup = receiverTest) {
+  const r = setup(t);
+  let record = { version: 1, draft: '', submission: null };
+  const first = Promise.withResolvers();
+  const writes = [];
+  r.client.storage.readJson = async () => ({ value: structuredClone(record) });
+  r.client.storage.writeJson = async (path, value) => {
+    writes.push({ path, value });
+    if (writes.length === 1) await first.promise;
+    record = structuredClone(value);
+    return { value };
+  };
+  return { ...r, writes, gate: first, saved: () => record };
+}
+
+test('ordinary release stops immediately and lets the current private draft finish saving', async (t) => {
+  const r = slowDraft(t);
+  await turn();
+  const chat = r.companion.chat;
+  chat.edit('initial');
+  chat.edit('latest');
+  await r.companion.stop();
+  assert.equal(r.state().display, undefined);
+  assert.equal(r.first.dispose.mock.callCount(), 1);
+  assert.equal(r.writes.length, 1);
+  chat.edit('stale callback');
+  r.gate.resolve();
+  await turn();
+  assert.equal(r.saved().draft, 'latest');
+  assert.equal(r.writes.length, 2);
+  assert.equal(r.writes[0].path, r.writes[1].path);
+});
+
+test('a quick recall waits only for the original binding before loading the draft', async (t) => {
+  const r = slowDraft(t);
+  await turn();
+  r.companion.chat.edit('initial');
+  r.companion.chat.edit('newest text');
+  r.switch();
+  r.successor.resolve(r.next);
+  await r.poll();
+  assert.equal(r.state().display.displayId, 'd2');
+  assert.equal(r.next.mount.mock.callCount(), 1);
+  r.gate.resolve();
+  await turn();
+  assert.equal(r.state().chat.text, 'newest text');
+  assert.equal(r.state().chat.pending, null);
+});
+
+test('revocation stops the draft queue without sending a second write', async (t) => {
+  const r = slowDraft(t);
+  await turn();
+  r.companion.chat.edit('in flight');
+  r.companion.chat.edit('not written after account change');
+  await r.companion.stop();
+  r.lifetime.abort();
+  r.gate.resolve();
+  await turn();
+  assert.equal(r.writes.length, 1);
+  assert.equal(r.state().display, undefined);
+  assert.equal(r.state().chat.text, '');
+});
+
+test('closing during preparation restores the unsent input and never sends it', async (t) => {
+  const r = slowDraft(t);
+  await turn();
+  const send = t.mock.fn();
+  r.client.conversation.send = send;
+  r.companion.chat.edit('keep me');
+  const sending = r.companion.chat.send().catch(() => {});
+  await r.companion.stop();
+  r.gate.resolve();
+  await sending;
+  await turn();
+  assert.equal(send.mock.callCount(), 0);
+  assert.equal(r.saved().submission, null);
+  assert.equal(r.saved().draft, 'keep me');
+});
+
+test('a different binding can load immediately and never receives the previous draft', async (t) => {
+  const r = slowDraft(t);
+  await turn();
+  r.companion.chat.edit('previous');
+  r.companion.chat.edit('private');
+  r.client.agents.listReferences = async () => [
+    { agentHandle: 'partner', agentBinding: 'agent_binding_' + 'b'.repeat(43) },
+  ];
+  r.switch();
+  r.successor.resolve(r.next);
+  await r.poll();
+  assert.equal(r.state().chat.status, 'ready');
+  assert.equal(r.state().chat.text, '');
+  r.gate.resolve();
+  await turn();
+  assert.equal(r.saved().draft, 'private');
+  assert.equal(r.state().chat.text, '');
+});
+
+test('explicit app exit releases capture before waiting for the final local draft', async (t) => {
+  const r = slowDraft(t, timedConversation);
+  await turn();
+  r.companion.chat.edit('initial');
+  r.companion.chat.edit('final');
+  await r.companion.beginCall(45);
+  let exited = false;
+  const quitting = r.companion.dispose().then(() => (exited = true));
+  await turn();
+  assert.equal(exited, false);
+  assert.equal(r.captureStop.mock.callCount(), 1);
+  assert.equal(r.realtime.close.mock.callCount(), 1);
+  assert.equal(r.realtime.appendInput.mock.callCount(), 0);
+  r.gate.resolve();
+  await quitting;
+  assert.equal(r.saved().draft, 'final');
+});
+
+test('app exit has a bound when the storage host stops responding', async (t) => {
+  const r = slowDraft(t);
+  await turn();
+  r.companion.chat.edit('initial');
+  r.companion.chat.edit('final');
+  const quitting = r.companion.dispose();
+  await turn();
+  t.mock.timers.tick(2000);
+  await quitting;
+  r.gate.resolve();
+  await turn();
+  assert.equal(r.writes.length, 1);
+});
+
+test('release during the pending-request write saves the original draft and no phantom submission', async (t) => {
+  const r = receiverTest(t);
+  await turn();
+  const chat = r.companion.chat;
+  chat.edit('尚未发送');
+  await chat.refresh();
+  const gate = Promise.withResolvers();
+  const requests = [];
+  r.client.storage.writeJson = async (_, value) => {
+    requests.push(structuredClone(value));
+    if (value.submission) await gate.promise;
+    return { value };
+  };
+  r.client.conversation.send = t.mock.fn();
+  const sending = chat.send();
+  await turn();
+  assert.equal(requests[0].draft, '');
+  assert.equal(requests[0].submission.text, '尚未发送');
+  await r.companion.stop();
+  gate.resolve();
+  await sending;
+  await turn();
+  assert.equal(requests.at(-1).submission, null);
+  assert.equal(requests.at(-1).draft, '尚未发送');
+  assert.equal(r.client.conversation.send.mock.callCount(), 0);
+});
+
+test('an unknown admission does not delay release or cause another send', async (t) => {
+  const r = receiverTest(t);
+  await turn();
+  const receipt = Promise.withResolvers();
+  let saved;
+  r.client.storage.writeJson = async (_, value) => {
+    saved = structuredClone(value);
+    return { value };
+  };
+  r.client.conversation.send = t.mock.fn(() => receipt.promise);
+  r.companion.chat.edit('核对回执');
+  const sending = r.companion.chat.send();
+  await turn();
+  await r.companion.stop();
+  assert.equal(r.state().display, undefined);
+  assert.equal(r.client.conversation.send.mock.callCount(), 1);
+  receipt.reject(Error('unconfirmed'));
+  await assert.rejects(sending, /核对回执/);
+  assert.equal(saved.submission.requestId, r.client.conversation.send.mock.calls[0].arguments[0].requestId);
+  assert.equal(r.client.conversation.send.mock.callCount(), 1);
+});
+
+test('a failed release receipt does not skip local draft shutdown', async (t) => {
+  const r = slowDraft(t);
+  await turn();
+  r.companion.chat.edit('first');
+  r.companion.chat.edit('last');
+  const receive = r.client.embodiment.receive;
+  r.client.embodiment.receive = async (input) => {
+    if (input.action === 'release') throw Error('unconfirmed release');
+    return receive(input);
+  };
+  const exiting = assert.rejects(r.companion.dispose(), /unconfirmed release/);
+  await turn();
+  r.gate.resolve();
+  await exiting;
+  assert.equal(r.saved().draft, 'last');
+});

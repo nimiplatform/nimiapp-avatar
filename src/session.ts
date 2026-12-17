@@ -59,6 +59,7 @@ export class Companion {
   }
   #poller?: ReturnType<typeof setTimeout>;
   #release?: Promise<void>;
+  #draftWrites = new Map<string, Promise<void>>();
   #lastVisibility = Promise.resolve();
   #stopped = false;
   #connectionIssue = '';
@@ -78,9 +79,10 @@ export class Companion {
   dismiss = () => this.#set({ error: '' });
 
   connect(scope: NimiAppScope | null) {
-    if (this.#scope === (scope ?? undefined)) return;
+    if (this.#stopped || this.#scope === (scope ?? undefined)) return;
     const previous = this.#scope;
     this.#scope = scope ?? undefined;
+    this.#draftWrites = new Map();
     clearTimeout(this.#poller);
     this.#receiver = undefined;
     this.#connectionIssue = '';
@@ -206,6 +208,7 @@ export class Companion {
         (chat) => {
           if (!lease.signal.aborted) this.#set({ chat });
         },
+        { writes: this.#draftWrites, isCurrent: () => this.#scope === scope && !scope.signal.aborted },
       );
       this.input = new VoiceInput(
         createBrowserAppConversationHostPort().voiceInput,
@@ -524,7 +527,29 @@ export class Companion {
   async dispose() {
     this.#stopped = true;
     clearTimeout(this.#poller);
-    await this.stop();
-    this.#audio.dispose();
+    try {
+      await this.stop();
+    } finally {
+      this.#audio.dispose();
+      await this.#finishDrafts();
+    }
+  }
+
+  async #finishDrafts() {
+    // A normal switch never waits on private storage. On explicit App exit
+    // allow local writes a short grace period after all media is released.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      if (this.#draftWrites.size)
+        await Promise.race([
+          Promise.allSettled(this.#draftWrites.values()),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, 2000);
+          }),
+        ]);
+    } finally {
+      clearTimeout(timer);
+      this.#scope = undefined;
+    }
   }
 }

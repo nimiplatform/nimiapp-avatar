@@ -21,7 +21,16 @@ export function newChat(): Chat {
   return { text: '', status: 'loading', saving: false, sending: false, unsaved: false, pending: null };
 }
 
+interface DraftScope {
+  isCurrent: () => boolean;
+  writes: Map<string, Promise<void>>;
+}
+
 export class Conversation {
+  #owner: DraftScope;
+  #binding?: string;
+  #preparing?: Promise<void>;
+  #observed: Chat['status'] = 'loading';
   #draft = { current: '', revision: 0 };
   #change = () => {};
   #persistence?: ReturnType<typeof createAgentComposerPersistence>;
@@ -38,7 +47,9 @@ export class Conversation {
     scope: LocalAppConversationScope,
     visible: () => boolean,
     notify: (chat: Chat) => void,
+    owner: DraftScope,
   ) {
+    this.#owner = owner;
     this.#client = client;
     this.#scope = scope;
     this.#visible = visible;
@@ -62,8 +73,11 @@ export class Conversation {
       conversation: client.conversation,
       scope: this.#scope,
       onProjection: (projection) => this.#patch({ projection }),
-      onStatus: (status) =>
-        this.#patch(status === 'error' ? { status, projection: undefined } : { status }),
+      onStatus: (status) => {
+        this.#observed = status;
+        if (status === 'ready' && !this.#persistence) return;
+        this.#patch(status === 'error' ? { status, projection: undefined } : { status });
+      },
     });
     // Resolve only the private draft key for the already validated receiver.
     const selected = (await client.agents.listReferences()).find(
@@ -71,11 +85,17 @@ export class Conversation {
     );
     if (this.#closed) return;
     if (!selected) throw new Error('无法打开这位伙伴在本应用的草稿');
+    this.#binding = selected.agentBinding;
+    // The public conversation and display can already be live. Only the same
+    // authorized binding must wait for its preceding private write.
+    const prior = this.#owner.writes.get(this.#binding);
+    if (prior) await prior;
+    if (this.#closed || !this.#owner.isCurrent()) return;
     this.#persistence = createAgentComposerPersistence({
       agentBinding: selected.agentBinding,
       draft: this.#draft,
       storage: client.storage,
-      isCurrent: () => !this.#closed,
+      isCurrent: this.#owner.isCurrent,
       subscribe: (notify) => {
         this.#change = notify;
         return () => {
@@ -86,10 +106,12 @@ export class Conversation {
       onState: (status) => this.#patch({ saving: status === 'saving', unsaved: status === 'unsaved' }),
       onSubmission: (pending) => this.#patch({ pending }),
     });
+    if (this.#observed === 'ready') this.#patch({ status: 'ready' });
     await this.#persistence.ready;
   }
 
   edit(text: string) {
+    if (this.#closed) return;
     this.#draft.current = text;
     this.#draft.revision++;
     this.#patch({ text });
@@ -116,7 +138,9 @@ export class Conversation {
       artifactIds: [],
     };
     try {
-      await store.prepare(pending, { textRevision: signal ? -1 : revision });
+      this.#preparing = store.prepare(pending, { textRevision: signal ? -1 : revision });
+      await this.#preparing;
+      this.#preparing = undefined;
       if (signal?.aborted || !this.#visible() || this.#closed) {
         await store.acknowledge(pending.requestId);
         return;
@@ -133,6 +157,7 @@ export class Conversation {
       }
       await store.acknowledge(pending.requestId);
     } finally {
+      this.#preparing = undefined;
       this.#patch({ sending: false });
     }
   }
@@ -167,8 +192,32 @@ export class Conversation {
   }
 
   close() {
+    if (this.#closed) return;
     this.#closed = true;
     this.#observation?.close();
-    this.#persistence?.close();
+    const store = this.#persistence;
+    const binding = this.#binding;
+    if (!store || !binding) return;
+    if (
+      !this.#owner.isCurrent() ||
+      this.#state.unsaved ||
+      (!this.#state.saving && !this.#preparing && !this.#draft.revision)
+    ) {
+      store.close();
+      return;
+    }
+    // Stop UI work immediately. Keep Kit's coalesced write alive only in
+    // the original App scope. An unknown network receipt is never awaited.
+    const save = async () => {
+      try {
+        await this.#preparing?.catch(() => {});
+        await store.ready;
+        if (this.#owner.isCurrent()) await store.flush();
+      } finally {
+        store.close();
+        this.#owner.writes.delete(binding);
+      }
+    };
+    this.#owner.writes.set(binding, save());
   }
 }
