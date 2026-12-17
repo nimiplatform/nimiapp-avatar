@@ -20,6 +20,9 @@ declare global {
           | 'next-screen'
           | 'quit',
       ): void;
+      observePointer(
+        listener: (cursor: { x: number; y: number } | undefined, sampledAt: number) => void,
+      ): () => void;
       observeScreenMove(listener: (available: boolean) => void): () => void;
       observe(listener: (visible: boolean, cursor?: { x: number; y: number }) => void): () => void;
     };
@@ -76,6 +79,7 @@ export function bindPointer(stage: () => Stage | undefined) {
   let interactive = true;
   let visible = true;
   let hoverTimer: number | undefined;
+  let lastPointerAt = 0;
   function change(next: boolean) {
     if (interactive === next) return;
     interactive = next;
@@ -94,12 +98,22 @@ export function bindPointer(stage: () => Stage | undefined) {
       hoverTimer = window.setTimeout(() => probe(x, y), 100);
     } else change(Boolean(element?.closest('[data-panel],nimi-shell')));
   };
-  document.addEventListener('mouseleave', stopHover);
+  document.addEventListener('mouseleave', () => {
+    lastPointerAt = Date.now();
+    stopHover();
+  });
+  native.observePointer((cursor, sampledAt) => {
+    if (!visible || movingCenter || dragging || sampledAt < lastPointerAt) return;
+    lastPointerAt = sampledAt;
+    stopHover();
+    if (cursor) hoverTimer = window.setTimeout(() => probe(cursor.x, cursor.y), 0);
+  });
   const body = (event: MouseEvent) => {
     const current = stage();
     return current && event.target === current.canvas && current.hit(event.clientX, event.clientY);
   };
   window.addEventListener('mousemove', (event) => {
+    lastPointerAt = Date.now();
     if (movingCenter) return;
     if (dragging) {
       if (!event.buttons) {
@@ -142,6 +156,7 @@ export function bindPointer(stage: () => Stage | undefined) {
   window.addEventListener('blur', centerDrop);
   native.observe((next, cursor) => {
     visible = next;
+    lastPointerAt = Date.now();
     stopHover();
     centerDrop();
     drop();

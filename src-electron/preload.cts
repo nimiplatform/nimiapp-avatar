@@ -5,6 +5,14 @@ installNimiElectronRuntimeBridge({ contextBridge, ipcRenderer });
 type Cursor = { x: number; y: number };
 contextBridge.exposeInMainWorld('avatarWindow', {
   control: (action: string) => ipcRenderer.send('avatar:panel', action),
+  observePointer: (onChange: (cursor: Cursor | undefined, sampledAt: number) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, cursor: Cursor | undefined, sampledAt: number) =>
+      onChange(cursor, sampledAt);
+    ipcRenderer.on('avatar:pointer', listener);
+    return () => {
+      ipcRenderer.removeListener('avatar:pointer', listener);
+    };
+  },
   observeScreenMove: (onChange: (available: boolean) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, available: boolean) =>
       onChange(available === true);

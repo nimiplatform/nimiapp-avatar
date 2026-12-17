@@ -30,6 +30,7 @@ function pointer(t) {
     avatarWindow: {
       control: (value) => calls.push(value),
       observe: (callback) => observe('visibility', callback),
+      observePointer: (callback) => observe('sample', callback),
     },
     innerWidth: 410,
     innerHeight: 680,
@@ -203,4 +204,23 @@ test('recall samples the current cursor without movement and stops checking on e
   p.dispatch('mouseleave');
   t.mock.timers.tick(400);
   assert.equal(p.stage.hit.mock.callCount(), 1);
+});
+
+test('placement samples refresh a resting point but cannot overwrite a newer mouse movement', (t) => {
+  const p = pointer(t);
+  p.stage.hit.mock.mockImplementation((x) => x > 100);
+  p.move();
+  assert.deepEqual(p.calls, ['pass']);
+  p.dispatch('sample', { x: 203, y: 174 }, Date.now());
+  t.mock.timers.tick(1);
+  assert.deepEqual(p.calls, ['pass', 'interactive']);
+  p.dispatch('sample', { x: 203, y: 174 }, Date.now());
+  p.move();
+  p.dispatch('sample', { x: 203, y: 174 }, Date.now() - 1000);
+  t.mock.timers.tick(300);
+  assert.deepEqual(p.calls, ['pass', 'interactive', 'pass']);
+  p.dispatch('sample', undefined, Date.now());
+  const n = p.stage.hit.mock.callCount();
+  t.mock.timers.tick(400);
+  assert.equal(p.stage.hit.mock.callCount(), n);
 });

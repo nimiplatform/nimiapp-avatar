@@ -17,6 +17,7 @@ export function attachPanel(panel: BrowserWindow, trusted: (url: string) => bool
     if (panel.isDestroyed()) return;
     const bounds = panel.getBounds();
     panel.setBounds(companionBounds(bounds, screen.getDisplayMatching(bounds).workArea, scale));
+    refreshPointer();
   }
   function localCursor() {
     // The renderer only receives a point inside its own client area.
@@ -27,6 +28,19 @@ export function attachPanel(panel: BrowserWindow, trusted: (url: string) => bool
     if (x < 0 || x >= bounds.width || y < 0 || y >= bounds.height) return;
     const zoom = panel.webContents.getZoomFactor();
     return { x: x / zoom, y: y / zoom };
+  }
+  // A stationary pointer gets a different client position when the window
+  // moves. Coalesce native completion and command notifications. A hit-test
+  // update is independent of the display grant and the media lifecycle.
+  let pendingPointer: NodeJS.Immediate | undefined;
+  function refreshPointer() {
+    if (pendingPointer || dragging || panel.isDestroyed() || !visible()) return;
+    pendingPointer = setImmediate(() => {
+      pendingPointer = undefined;
+      if (dragging || panel.isDestroyed() || !visible()) return;
+      const sampledAt = Date.now();
+      panel.webContents.send('avatar:pointer', localCursor(), sampledAt);
+    });
   }
   function publish() {
     if (panel.isDestroyed()) return;
@@ -74,6 +88,7 @@ export function attachPanel(panel: BrowserWindow, trusted: (url: string) => bool
     if (index < 0) return;
     const next = displays[(index + 1) % displays.length];
     panel.setBounds(moveBetweenWorkAreas(bounds, current.workArea, next.workArea, scale));
+    refreshPointer();
   }
   function move() {
     if (!dragging) return;
@@ -151,6 +166,8 @@ export function attachPanel(panel: BrowserWindow, trusted: (url: string) => bool
   panel.on('minimize', publish);
   panel.on('restore', publish);
   panel.on('blur', end);
+  panel.on('moved', refreshPointer);
+  panel.on('resized', refreshPointer);
   screen.on('display-added', publishScreenMove);
   screen.on('display-removed', displayRemoved);
   screen.on('display-metrics-changed', fit);
@@ -159,6 +176,7 @@ export function attachPanel(panel: BrowserWindow, trusted: (url: string) => bool
   powerMonitor.on('lock-screen', lock);
   powerMonitor.on('unlock-screen', unlock);
   panel.once('closed', () => {
+    if (pendingPointer) clearImmediate(pendingPointer);
     ipcMain.off('avatar:panel', command);
     screen.off('display-added', publishScreenMove);
     screen.off('display-removed', displayRemoved);

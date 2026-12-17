@@ -28,6 +28,7 @@ function windowTest(t, areas) {
     minimized = false,
     ignored = false;
   const messages = [];
+  const pointers = [];
   const availability = [];
   const positions = [];
   const cursor = { x: 180, y: 144 };
@@ -37,6 +38,10 @@ function windowTest(t, areas) {
       getURL: () => 'app',
       getZoomFactor: () => 1.25,
       send: (channel, ...args) => {
+        if (channel === 'avatar:pointer') {
+          pointers.push(args);
+          return;
+        }
         if (channel === 'avatar:can-move-screen') {
           availability.push(args);
           return;
@@ -97,6 +102,7 @@ function windowTest(t, areas) {
   return {
     panel,
     send,
+    pointers,
     availability,
     cursor,
     positions,
@@ -259,4 +265,58 @@ test('a keyboard move never interrupts dragging or recalls a hidden display, and
   assert.deepEqual(bounds(), small.workArea);
   send('next-screen');
   assert.deepEqual(bounds(), { x: 515, y: 110, width: 410, height: 680 });
+});
+
+const placed = () => new Promise((resolve) => setImmediate(resolve));
+
+test('moving under a stationary pointer refreshes only the local hit, not media visibility', async (t) => {
+  const { panel, send, cursor, bounds, pointers, messages } = windowTest(t, [retina, external]);
+  await placed();
+  const origin = bounds();
+  pointers.length = 0;
+  send('next-screen');
+  await placed();
+  assert.equal(pointers.length, 1);
+  assert.equal(pointers[0][0], undefined);
+  cursor.x = origin.x + 80;
+  cursor.y = origin.y + 125;
+  send('next-screen');
+  panel.emit('moved');
+  await placed();
+  const local = pointers.at(-1)[0];
+  assert.ok(Math.abs(local.x - 64) < 1 && Math.abs(local.y - 100) < 1);
+  assert.equal(pointers.length, 2);
+  assert.equal(typeof pointers.at(-1)[1], 'number');
+  send('smaller');
+  panel.emit('resized');
+  await placed();
+  assert.equal(pointers.length, 3);
+  assert.deepEqual(pointers.at(-1)[0], {
+    x: (cursor.x - bounds().x) / 1.25,
+    y: (cursor.y - bounds().y) / 1.25,
+  });
+  assert.deepEqual(messages, []);
+});
+
+test('work area snap recomputes the released pointer and a subsequent hide cancels the probe', async (t) => {
+  const { panel, send, cursor, bounds, pointers, messages } = windowTest(t, [primary]);
+  await placed();
+  pointers.length = 0;
+  send('grab');
+  cursor.x = 1300;
+  send('move');
+  panel.emit('moved');
+  await placed();
+  assert.equal(pointers.length, 0);
+  send('drop');
+  await placed();
+  assert.equal(bounds().x, 1030);
+  assert.equal(pointers.length, 1);
+  assert.deepEqual(pointers[0][0], { x: 216, y: 59.2 });
+  assert.deepEqual(messages, []);
+  panel.emit('resized');
+  send('hide');
+  await placed();
+  assert.equal(pointers.length, 1);
+  assert.deepEqual(messages, [false]);
 });
