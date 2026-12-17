@@ -100,7 +100,7 @@ function callFailure(cause: unknown, phase: 'open' | 'live' | 'close'): NimiErro
     reasonCode,
     actionHint,
     message: opening ? detail + '未开始收音。' : detail,
-    retryable: false,
+    retryable: phase === 'close' && isNimiError(cause) && cause.retryable,
   });
 }
 

@@ -46,7 +46,7 @@ function receiverTest(t, onRelease, work = { format: 'self', hasMotion: false })
       if (input.action === 'read') return { ...current('prepare'), total: 2, data: Uint8Array.of(7, 9) };
       if (input.action === 'release') {
         onRelease?.();
-        return current('released');
+        return { ...current('released'), displayId: input.displayId };
       }
       if (input.action === 'poll' && input.displayId !== displayId) return current('prepare');
       return current('active');
@@ -1383,4 +1383,302 @@ test('a failed release receipt does not skip local draft shutdown', async (t) =>
   r.gate.resolve();
   await exiting;
   assert.equal(r.saved().draft, 'last');
+});
+
+// An ordinary poll without the old display ID cannot discover a stop the
+// owner still needs to confirm. Model only what the public receiver sees.
+function observeStop(r) {
+  const previous = r.state().display;
+  const receive = r.client.embodiment.receive;
+  const release = async ({ displayId }) => ({ state: 'released', displayId });
+  const receipts = [];
+  let missing = false;
+  const pollIds = [];
+  const port = {
+    poll: async (input) => {
+      pollIds.push(input.displayId);
+      if (input.displayId === previous.displayId) return missing ? release(input) : previous;
+      if (!input.displayId) return { state: 'idle' };
+      return receive(input);
+    },
+    release,
+    revoke: () => (missing = true),
+    receipts,
+    pollIds,
+    previous,
+  };
+  r.client.embodiment.receive = async (input) => {
+    if (input.action === 'poll') return port.poll(input);
+    if (input.action === 'release') {
+      receipts.push(input.displayId);
+      return port.release(input);
+    }
+    return receive(input);
+  };
+  return port;
+}
+
+const temporaryError = () =>
+  Object.assign(Error('temporary fault'), {
+    reasonCode: 'runtime-service-unavailable',
+    details: { retryable: true },
+  });
+
+test('poll outage silences the device immediately and checks the old ID before acknowledging a handoff', async (t) => {
+  const r = timedConversation(t);
+  await turn();
+  const port = observeStop(r);
+  const initial = port.poll;
+  const voice = { ...port.previous, voiceId: 'ticket', voiceTurnRef: 'turn' };
+  const read = r.client.embodiment.receive;
+  r.client.embodiment.receive = async (input) =>
+    input.action === 'read' ? { ...voice, total: 1, data: Uint8Array.of(1) } : read(input);
+  globalThis.AudioContext.prototype.decodeAudioData = async () => ({ duration: 1 });
+  port.poll = async () => voice;
+  await r.poll();
+  assert.equal(r.playbackStart.mock.callCount(), 1);
+  port.poll = async () => {
+    throw temporaryError();
+  };
+  await r.poll();
+  assert.equal(r.playbackStop.mock.callCount(), 1);
+  assert.equal(r.state().playing, false);
+  assert.deepEqual(port.receipts, []);
+  port.revoke();
+  port.poll = initial;
+  await r.poll();
+  await r.poll();
+  assert.deepEqual(port.pollIds, ['d1', undefined]);
+  assert.deepEqual(port.receipts, ['d1']);
+});
+
+test('recovered active display cannot replay a ticket even when the reconnect snapshot no longer lists it', async (t) => {
+  const r = timedConversation(t);
+  await turn();
+  const port = observeStop(r);
+  const initial = port.poll;
+  const voice = { ...port.previous, voiceId: 'earlier', voiceTurnRef: 'turn' };
+  const receive = r.client.embodiment.receive;
+  r.client.embodiment.receive = async (input) =>
+    input.action === 'read' ? { ...voice, total: 1, data: Uint8Array.of(1) } : receive(input);
+  globalThis.AudioContext.prototype.decodeAudioData = async () => ({ duration: 1 });
+  port.poll = async () => voice;
+  await r.poll();
+  port.poll = async () => {
+    throw temporaryError();
+  };
+  await r.poll();
+  port.poll = initial;
+  await r.poll();
+  assert.equal(r.state().display?.displayId, 'd1');
+  port.poll = async () => voice;
+  await r.poll();
+  assert.deepEqual(port.receipts, []);
+  assert.equal(r.playbackStart.mock.callCount(), 1);
+  assert.equal(r.playbackStop.mock.callCount(), 1);
+});
+
+for (const [name, fail, attempts] of [
+  [
+    'temporary',
+    () => {
+      throw temporaryError();
+    },
+    4,
+  ],
+  [
+    'permanent',
+    () => {
+      throw Object.assign(Error('denied'), { reasonCode: 'local-app-access-denied', retryable: true });
+    },
+    1,
+  ],
+  [
+    'text only',
+    () => {
+      throw Error('{"retryable":true}');
+    },
+    1,
+  ],
+  ['other grant', () => ({ state: 'released', displayId: 'unrelated' }), 1],
+  ['not released', () => ({ state: 'active', displayId: 'd1' }), 1],
+]) {
+  test(`stop failure (${name}) never claims success or retries indefinitely`, async (t) => {
+    const r = receiverTest(t);
+    await turn();
+    const port = observeStop(r);
+    port.revoke();
+    port.release = fail;
+    for (let i = 0; i < 9; i++) await r.poll();
+    assert.deepEqual(port.receipts, Array(attempts).fill('d1'));
+    assert.match(r.state().error, /停声回执未确认/);
+    assert.equal(r.state().display, undefined);
+  });
+}
+
+test('an unconfirmed release is retried only on the old display without stopping the new one', async (t) => {
+  const r = timedConversation(t);
+  await turn();
+  const original = r.client.embodiment.receive;
+  const releases = [];
+  r.client.embodiment.receive = async (input) => {
+    if (input.action === 'release') {
+      releases.push(input.displayId);
+      if (releases.length === 1) throw temporaryError();
+    }
+    return original(input);
+  };
+  r.switch();
+  r.successor.resolve(r.next);
+  await r.poll();
+  assert.equal(r.state().display.displayId, 'd2');
+  await r.companion.beginCall(45);
+  await r.poll();
+  assert.deepEqual(releases, ['d1', 'd1']);
+  assert.equal(r.state().call.capture, 'active');
+  assert.equal(r.captureStop.mock.callCount(), 0);
+  assert.equal(r.next.dispose.mock.callCount(), 0);
+  assert.equal(r.state().error, '');
+});
+
+test('a failed close keeps the release pending until the original session confirms', async (t) => {
+  const r = timedConversation(t);
+  await turn();
+  const port = observeStop(r);
+  await r.companion.beginCall(45);
+  const receipt = Promise.withResolvers();
+  r.realtime.close.mock.mockImplementationOnce(() => receipt.promise);
+  port.revoke();
+  await r.poll();
+  assert.equal(r.captureStop.mock.callCount(), 1);
+  assert.deepEqual(port.receipts, []);
+  receipt.reject(temporaryError());
+  await turn();
+  assert.deepEqual(port.receipts, []);
+  await r.poll();
+  assert.deepEqual(port.receipts, ['d1']);
+  assert.equal(r.realtime.close.mock.callCount(), 2);
+  assert.deepEqual(r.realtime.close.mock.calls[1].arguments, r.realtime.close.mock.calls[0].arguments);
+  assert.equal(r.realtime.appendInput.mock.callCount(), 0);
+});
+
+test('a poll failure followed by unconfirmed input cancellation cannot falsely acknowledge a release', async (t) => {
+  const r = receiverTest(t);
+  await turn();
+  const port = observeStop(r);
+  port.revoke();
+  const poll = port.poll;
+  port.poll = async () => {
+    throw temporaryError();
+  };
+  r.companion.input.cancel = async () => {
+    throw Error('device still open');
+  };
+  await r.poll();
+  port.poll = poll;
+  await r.poll();
+  assert.deepEqual(port.receipts, []);
+  assert.match(r.state().error, /未确认关闭/);
+});
+
+for (const crossing of ['revocation', 'replacement']) {
+  test(`no display release crosses a ${crossing} while media shutdown is pending`, async (t) => {
+    const r = receiverTest(t);
+    await turn();
+    const port = observeStop(r);
+    const gate = Promise.withResolvers();
+    r.companion.input.cancel = () => gate.promise;
+    port.revoke();
+    const after = [];
+    let stop;
+    if (crossing === 'revocation') {
+      await r.poll();
+      r.lifetime.abort();
+    } else {
+      stop = r.companion.stop();
+      await turn();
+      r.companion.connect({
+        signal: new AbortController().signal,
+        client: {
+          ...r.client,
+          embodiment: {
+            receive: async (input) => {
+              after.push(input.action);
+              return { state: 'idle' };
+            },
+          },
+        },
+      });
+    }
+    gate.resolve();
+    await stop;
+    await turn();
+    assert.deepEqual(port.receipts, []);
+    assert.equal(after.includes('release'), false);
+  });
+}
+
+test('a late retry closes only the previous realtime session while its replacement is already recording', async (t) => {
+  const r = timedConversation(t);
+  await turn();
+  const released = [];
+  const receive = r.client.embodiment.receive;
+  r.client.embodiment.receive = async (input) => {
+    if (input.action === 'release') released.push(input.displayId);
+    return receive(input);
+  };
+  await r.companion.beginCall(45);
+  r.realtime.close.mock.mockImplementationOnce(async () => {
+    throw temporaryError();
+  });
+  r.switch();
+  r.successor.resolve(r.next);
+  await r.poll();
+  assert.equal(r.state().display.displayId, 'd2');
+  assert.match(r.state().error, /未确认关闭/);
+  assert.deepEqual(released, []);
+  const control = { ...r.opened.control, realtimeSessionId: 'replacement', generation: '2' };
+  r.realtime.open.mock.mockImplementationOnce(async () => ({ ...r.opened, ...control, control }));
+  await r.companion.beginCall(45);
+  await r.poll();
+  assert.equal(r.realtime.close.mock.callCount(), 2);
+  assert.deepEqual(r.realtime.close.mock.calls[0].arguments, r.realtime.close.mock.calls[1].arguments);
+  assert.equal(r.realtime.close.mock.calls[1].arguments[0].realtimeSessionId, 'session');
+  assert.equal(r.captureStop.mock.callCount(), 1);
+  assert.equal(r.state().call.control.realtimeSessionId, 'replacement');
+  assert.equal(r.state().call.capture, 'active');
+  assert.deepEqual(released, ['d1']);
+});
+
+test('an expired scope never retries a queued stop', async (t) => {
+  const r = receiverTest(t);
+  await turn();
+  const port = observeStop(r);
+  port.revoke();
+  port.release = async () => {
+    throw temporaryError();
+  };
+  await r.poll();
+  r.lifetime.abort();
+  await r.poll();
+  assert.deepEqual(port.receipts, ['d1']);
+});
+
+test('a lost acknowledgement can be retried on the same display without being handed to another session', async (t) => {
+  const r = receiverTest(t);
+  await turn();
+  const port = observeStop(r);
+  port.revoke();
+  const safe = port.release;
+  port.release = async (input) => {
+    const accepted = await safe(input);
+    if (port.receipts.length === 1) throw temporaryError();
+    return accepted;
+  };
+  await r.poll();
+  await r.poll();
+  await r.poll();
+  assert.deepEqual(port.receipts, ['d1', 'd1']);
+  assert.equal(r.state().error, '');
+  assert.equal(r.first.dispose.mock.callCount(), 1);
 });

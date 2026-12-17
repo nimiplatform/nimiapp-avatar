@@ -1,5 +1,9 @@
+import { extractNimiErrorFields } from '@nimiplatform/sdk/types';
 import type { NimiAppScope } from '@nimiplatform/app-shell';
-import { createBrowserAppConversationHostPort } from '@nimiplatform/kit/features/chat/headless';
+import {
+  createBrowserAppConversationHostPort,
+  isLocalAppConversationAccessDenied,
+} from '@nimiplatform/kit/features/chat/headless';
 import { observeAppearance } from './appearance.ts';
 import { VoiceOutput } from './audio.ts';
 import { VoiceInput, type Recording } from './capture.ts';
@@ -39,6 +43,31 @@ export const emptyView: View = {
   hasMotion: false,
 };
 
+const maxRetries = 3;
+function temporary(error: unknown) {
+  if (!error || typeof error !== 'object') return false;
+  // Only an explicit SDK or bridge flag authorizes another attempt.
+  const details = 'details' in error ? error.details : undefined;
+  const retryable =
+    'retryable' in error
+      ? error.retryable
+      : details && typeof details === 'object' && 'retryable' in details
+        ? details.retryable
+        : false;
+  if (retryable !== true) return false;
+  const { reasonCode, code } = extractNimiErrorFields(error);
+  const reason = (reasonCode || code || '').toUpperCase().replaceAll('-', '_');
+  return !isLocalAppConversationAccessDenied({ reasonCode: reason });
+}
+const mediaWarning = '旧窗口的录音或通话未确认关闭，可能仍在计费。请在 Nimi Home 停止此应用。';
+const stopWarning = '旧窗口的停声回执未确认。系统确认可播放前，本窗口会保持安静';
+interface StopReceipt {
+  scope: NimiAppScope;
+  displayId: string;
+  finishMedia?: () => Promise<void>;
+  retries: number;
+}
+
 export class Companion {
   stage?: Stage;
   chat?: Conversation;
@@ -58,7 +87,10 @@ export class Companion {
     return this.#audio.progress;
   }
   #poller?: ReturnType<typeof setTimeout>;
-  #release?: Promise<void>;
+  #release?: Promise<boolean>;
+  #retryStops?: StopReceipt[];
+  #stopIssue?: string;
+  #recheck?: { displayId: string; retries: number };
   #draftWrites = new Map<string, Promise<void>>();
   #lastVisibility = Promise.resolve();
   #stopped = false;
@@ -82,6 +114,9 @@ export class Companion {
     if (this.#stopped || this.#scope === (scope ?? undefined)) return;
     const previous = this.#scope;
     this.#scope = scope ?? undefined;
+    this.#stopIssue = undefined;
+    this.#retryStops = undefined;
+    this.#recheck = undefined;
     this.#draftWrites = new Map();
     clearTimeout(this.#poller);
     this.#receiver = undefined;
@@ -101,19 +136,70 @@ export class Companion {
     void this.#poll(scope, this.#receiver);
   }
 
+  #owns(scope: NimiAppScope) {
+    return this.#scope === scope && !scope.signal.aborted && this.#receiver === scope.client.embodiment;
+  }
+
+  // A stop belongs only to the original App scope and display. Retry a
+  // transient refusal on ordinary poll ticks, never by stopping the new UI.
+  async #confirmStop(receipt: StopReceipt, recheck = false) {
+    const { scope, displayId } = receipt;
+    if (!this.#owns(scope)) return false;
+    const exiting = this.#stopped;
+    try {
+      if (receipt.finishMedia) {
+        await receipt.finishMedia();
+        receipt.finishMedia = undefined;
+      }
+      if (!this.#owns(scope)) return false;
+      if (recheck) return true;
+      const reply = await scope.client.embodiment.receive({ action: 'release', displayId });
+      if (reply.state !== 'released' || reply.displayId !== displayId) throw new Error(stopWarning);
+      if (this.#owns(scope) && this.#stopIssue === displayId) {
+        this.#stopIssue = undefined;
+        if (this.#view.error === stopWarning || this.#view.error === mediaWarning) this.dismiss();
+      }
+      return true;
+    } catch (error) {
+      if (!this.#owns(scope)) return false;
+      if (!this.#stopped && receipt.retries < maxRetries && temporary(error)) {
+        receipt.retries++;
+        (this.#retryStops ??= []).push(receipt);
+      }
+      this.#stopIssue = displayId;
+      this.report(receipt.finishMedia ? mediaWarning : stopWarning);
+      if (exiting) throw error;
+      return false;
+    }
+  }
+
   async #poll(scope: NimiAppScope, client: Receiver) {
     try {
       if (this.#release) await this.#release;
-      if (scope !== this.#scope || this.#stopped) return;
+      if (!this.#owns(scope) || this.#stopped) return;
+      const retries = this.#retryStops;
+      this.#retryStops = undefined;
+      for (const receipt of retries ?? []) void this.#confirmStop(receipt);
       const current = this.#view.display;
+      const recovering = this.#recheck;
+      const target = current?.displayId ?? recovering?.displayId;
       const next = await client.receive({
         action: 'poll',
-        ...(current ? { displayId: current.displayId } : {}),
+        ...(target ? { displayId: target } : {}),
       });
-      if (scope !== this.#scope || current !== this.#view.display || this.#stopped) return;
+      if (
+        !this.#owns(scope) ||
+        current !== this.#view.display ||
+        recovering !== this.#recheck ||
+        this.#stopped
+      )
+        return;
       if (this.#connectionIssue === this.#view.error && this.#connectionIssue) this.dismiss();
       this.#connectionIssue = '';
-      if (next.state === 'prepare' || (next.state === 'active' && !current))
+      if (
+        next.state === 'prepare' ||
+        (next.state === 'active' && !current && (!target || next.displayId === target))
+      )
         await this.#admit(next, scope, client);
       else if (
         next.state === 'active' &&
@@ -122,14 +208,31 @@ export class Companion {
         next.revision === current.revision
       ) {
         this.#speech(next, client);
-      } else if (current || next.state === 'released') {
-        const displayId = current?.displayId || next.displayId;
-        await this.#retire();
-        if (displayId) await client.receive({ action: 'release', displayId });
+      } else if (target) {
+        this.#recheck = undefined;
+        await this.#retire(scope, target);
       }
     } catch (error) {
       if (scope !== this.#scope || this.#stopped) return;
-      if (this.#view.display) await this.#retire().catch(this.report);
+      const id = this.#view.display?.displayId ?? this.#recheck?.displayId;
+      if (id) {
+        const tries = this.#recheck?.retries ?? 0;
+        const load = this.#load;
+        // Silence locally now. An unscoped poll cannot recover a released
+        // display, while an active one can still restore its snapshot.
+        if (this.#view.display && !(await this.#retire(scope, id, true))) return;
+        if (!this.#owns(scope)) return;
+        if (load?.signal.aborted || this.#stopped) {
+          await this.#confirmStop({ scope, displayId: id, retries: 0 });
+          return;
+        }
+        if (tries >= maxRetries || !temporary(error)) {
+          this.#recheck = undefined;
+          this.report(stopWarning);
+          return;
+        }
+        this.#recheck = { displayId: id, retries: tries + 1 };
+      }
       const reason = error instanceof Error ? error.message : String(error);
       const message =
         reason === 'local-app-operation-unsupported'
@@ -145,7 +248,7 @@ export class Companion {
 
   async #admit(request: Display, scope: NimiAppScope, client: Receiver) {
     const { displayId } = request;
-    const old = this.#view.display;
+    const old = this.#view.display?.displayId ?? this.#recheck?.displayId;
     this.#load?.abort();
     const preparation = new AbortController();
     this.#load = preparation;
@@ -188,15 +291,13 @@ export class Companion {
       ) {
         throw new Error('指定的伙伴或作品已不可用，请从 Home 重新选择');
       }
-      await this.#retire();
-      if (old && old.displayId !== displayId)
-        await client.receive({ action: 'release', displayId: old.displayId }).catch(() => {
-          if (!signal.aborted) this.report('旧窗口的停声回执未确认。系统确认可播放前，本窗口会保持安静');
-        });
+      this.#recheck = undefined;
+      await this.#retire(scope, old !== displayId ? old : undefined);
       signal.throwIfAborted();
       const lease = new AbortController();
       this.#lease = lease;
-      this.#order = new SpeechOrder();
+      // A reconnect to the exact grant keeps its consumed voice tickets.
+      if (old !== displayId) this.#order = new SpeechOrder();
       this.#order.observe(next, false);
       this.#show(candidate, next);
       candidate = undefined;
@@ -228,14 +329,20 @@ export class Companion {
       }
     } catch (error) {
       candidate?.dispose();
-      if (signal.aborted) {
-        if (!scope.signal.aborted)
-          await client.receive({ action: active ? 'release' : 'reject', displayId }).catch(this.report);
-        return;
-      }
-      if (active) await this.#retire().catch(this.report);
-      await client.receive({ action: active ? 'release' : 'reject', displayId }).catch(() => {});
-      this.report(error);
+      if (!this.#owns(scope)) return;
+      if (active) {
+        this.#recheck = undefined;
+        if (signal.aborted) {
+          // stop() already owns any installed stage. A late activation
+          // that never mounted has no media of its own to close.
+          if (candidate) await this.#confirmStop({ scope, displayId, retries: 0 });
+          return;
+        }
+        const installed = this.#view.display?.displayId;
+        await this.#retire(scope, installed ?? displayId);
+        if (installed && installed !== displayId) await this.#confirmStop({ scope, displayId, retries: 0 });
+      } else await client.receive({ action: 'reject', displayId }).catch(() => {});
+      if (!signal.aborted && this.#owns(scope)) this.report(error);
     } finally {
       if (this.#load === preparation) this.#set({ busy: false });
     }
@@ -488,7 +595,7 @@ export class Companion {
     }
   }
 
-  async #retire() {
+  async #retire(scope?: NimiAppScope, displayId?: string, recheck = false) {
     this.#lease?.abort();
     this.#lastVisibility = Promise.resolve();
     this.#appearance?.abort();
@@ -502,13 +609,31 @@ export class Companion {
     const { visible, muted, busy } = this.#view;
     this.#view = { ...emptyView, visible, muted, busy };
     if (!this.#stopped) this.#notify(this.#view);
-    const capture = this.input;
+    let capture = this.input;
+    let call = this.call;
     this.input = undefined;
-    this.#release = Promise.all([capture?.cancel(), this.closeCall()]).then(() => {});
+    this.call = undefined;
+    const finishMedia = async () => {
+      const settled = await Promise.allSettled([
+        capture?.cancel().then(() => {
+          capture = undefined;
+        }),
+        call?.close().then(() => {
+          call = undefined;
+        }),
+      ]);
+      const failures = settled.filter((item) => item.status === 'rejected');
+      if (failures.length) throw (failures.find((item) => !temporary(item.reason)) ?? failures[0]).reason;
+    };
+    const stop =
+      scope && displayId
+        ? this.#confirmStop({ scope, displayId, finishMedia, retries: 0 }, recheck)
+        : finishMedia().then(() => true);
+    this.#release = stop;
     try {
-      await this.#release;
+      return await stop;
     } finally {
-      this.#release = undefined;
+      if (this.#release === stop) this.#release = undefined;
     }
   }
 
@@ -518,14 +643,15 @@ export class Companion {
   }
   async stop() {
     this.#set({ busy: false });
-    const current = this.#view.display;
+    const id = this.#view.display?.displayId ?? this.#recheck?.displayId;
+    this.#recheck = undefined;
     this.#load?.abort();
-    await this.#retire();
-    if (current) await this.#receiver?.receive({ action: 'release', displayId: current.displayId });
+    await this.#retire(this.#scope, id);
   }
 
   async dispose() {
     this.#stopped = true;
+    this.#retryStops = undefined;
     clearTimeout(this.#poller);
     try {
       await this.stop();
