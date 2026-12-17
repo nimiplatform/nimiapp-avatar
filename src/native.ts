@@ -19,7 +19,7 @@ declare global {
           | 'smaller'
           | 'quit',
       ): void;
-      observe(listener: (visible: boolean) => void): () => void;
+      observe(listener: (visible: boolean, cursor?: { x: number; y: number }) => void): () => void;
     };
   }
 }
@@ -72,29 +72,49 @@ export function bindPointer(stage: () => Stage | undefined) {
     startX = 0,
     startY = 0;
   let interactive = true;
+  let visible = true;
+  let hoverTimer: number | undefined;
   function change(next: boolean) {
     if (interactive === next) return;
     interactive = next;
     native.control(next ? 'interactive' : 'pass');
   }
-  const body = (event: MouseEvent) =>
-    event.target instanceof HTMLCanvasElement && stage()?.hit(event.clientX, event.clientY);
+  const stopHover = () => window.clearTimeout(hoverTimer);
+  const probe = (x: number, y: number) => {
+    stopHover();
+    if (!visible || movingCenter || dragging) return;
+    const element = document.elementFromPoint(x, y);
+    const current = stage();
+    if (current && element === current.canvas) {
+      change(current.hit(x, y));
+      // A sleeve can move across a resting cursor. Sample only this pixel,
+      // only while it is over the canvas and no drag is in progress.
+      hoverTimer = window.setTimeout(() => probe(x, y), 100);
+    } else change(Boolean(element?.closest('[data-panel],nimi-shell')));
+  };
+  document.addEventListener('mouseleave', stopHover);
+  const body = (event: MouseEvent) => {
+    const current = stage();
+    return current && event.target === current.canvas && current.hit(event.clientX, event.clientY);
+  };
   window.addEventListener('mousemove', (event) => {
     if (movingCenter) return;
     if (dragging) {
       if (!event.buttons) {
         drop();
+        probe(event.clientX, event.clientY);
         return;
       }
       if (!moved) moved = Math.hypot(event.screenX - startX, event.screenY - startY) > 4;
       if (moved) native.control('move');
       return;
     }
-    const element = document.elementFromPoint(event.clientX, event.clientY);
-    change(Boolean(element?.closest('[data-panel],nimi-shell') || body(event)));
+    probe(event.clientX, event.clientY);
   });
   window.addEventListener('pointerdown', (event) => {
-    if (event.button !== 0 || !body(event)) return;
+    if (!visible || event.button !== 0 || !body(event)) return;
+    stopHover();
+    change(true);
     (event.target as HTMLCanvasElement).setPointerCapture(event.pointerId);
     startX = event.screenX;
     startY = event.screenY;
@@ -104,6 +124,7 @@ export function bindPointer(stage: () => Stage | undefined) {
   });
 
   function drop() {
+    if (!dragging) return;
     dragging = false;
     native.control('drop');
   }
@@ -112,12 +133,17 @@ export function bindPointer(stage: () => Stage | undefined) {
     if (!dragging) return;
     drop();
     if (!moved && body(event)) stage()?.actor.play();
+    probe(event.clientX, event.clientY);
   });
   window.addEventListener('pointercancel', drop);
   window.addEventListener('blur', drop);
   window.addEventListener('blur', centerDrop);
-  native.observe(() => {
+  native.observe((next, cursor) => {
+    visible = next;
+    stopHover();
+    centerDrop();
     drop();
     change(true);
+    if (visible && cursor) hoverTimer = window.setTimeout(() => probe(cursor.x, cursor.y), 0);
   });
 }

@@ -5,6 +5,8 @@ export function attachPanel(panel: BrowserWindow, trusted: (url: string) => bool
   let scale: WindowScale = 1;
   let dragging: { dx: number; dy: number } | undefined;
   let suspended = false;
+  let locked = false;
+  const visible = () => !suspended && !locked && panel.isVisible() && !panel.isMinimized();
   let ignored = false;
   function interactive(enabled: boolean) {
     if (ignored === !enabled || panel.isDestroyed()) return;
@@ -16,15 +18,34 @@ export function attachPanel(panel: BrowserWindow, trusted: (url: string) => bool
     const bounds = panel.getBounds();
     panel.setBounds(companionBounds(bounds, screen.getDisplayMatching(bounds).workArea, scale));
   }
+  function localCursor() {
+    // The renderer only receives a point inside its own client area.
+    const bounds = panel.getContentBounds();
+    const cursor = screen.getCursorScreenPoint();
+    const x = cursor.x - bounds.x,
+      y = cursor.y - bounds.y;
+    if (x < 0 || x >= bounds.width || y < 0 || y >= bounds.height) return;
+    const zoom = panel.webContents.getZoomFactor();
+    return { x: x / zoom, y: y / zoom };
+  }
   function publish() {
     if (panel.isDestroyed()) return;
-    const visible = panel.isVisible() && !panel.isMinimized() && !suspended;
-    if (!visible) {
+    const showing = visible();
+    if (!showing) {
       dragging = undefined;
       interactive(true);
     }
-    panel.webContents.send('avatar:visibility', visible);
+    panel.webContents.send('avatar:visibility', showing, showing ? localCursor() : undefined);
   }
+  // Screen lock and system sleep can overlap and end in either order.
+  const lock = () => {
+    locked = true;
+    publish();
+  };
+  const unlock = () => {
+    locked = false;
+    publish();
+  };
   const suspend = () => {
     suspended = true;
     publish();
@@ -34,6 +55,10 @@ export function attachPanel(panel: BrowserWindow, trusted: (url: string) => bool
     fit();
     publish();
   };
+  function displayRemoved() {
+    dragging = undefined;
+    fit();
+  }
   function move() {
     if (!dragging) return;
     const cursor = screen.getCursorScreenPoint();
@@ -57,13 +82,13 @@ export function attachPanel(panel: BrowserWindow, trusted: (url: string) => bool
         interactive(true);
         break;
       case 'pass':
-        if (!dragging) interactive(false);
+        if (!dragging && visible()) interactive(false);
         break;
       case 'hide':
         panel.hide();
         break;
       case 'recall':
-        if (suspended) return;
+        if (suspended || locked) return;
         fit();
         if (panel.isMinimized()) panel.restore();
         panel.showInactive();
@@ -81,7 +106,7 @@ export function attachPanel(panel: BrowserWindow, trusted: (url: string) => bool
         fit();
         break;
       case 'grab': {
-        if (ignored || !panel.isVisible()) return;
+        if (ignored || !visible()) return;
         const cursor = screen.getCursorScreenPoint();
         const [x, y] = panel.getPosition();
         dragging = { dx: cursor.x - x, dy: cursor.y - y };
@@ -104,20 +129,20 @@ export function attachPanel(panel: BrowserWindow, trusted: (url: string) => bool
   panel.on('minimize', publish);
   panel.on('restore', publish);
   panel.on('blur', end);
-  screen.on('display-removed', fit);
+  screen.on('display-removed', displayRemoved);
   screen.on('display-metrics-changed', fit);
   powerMonitor.on('suspend', suspend);
   powerMonitor.on('resume', resume);
-  powerMonitor.on('lock-screen', suspend);
-  powerMonitor.on('unlock-screen', resume);
+  powerMonitor.on('lock-screen', lock);
+  powerMonitor.on('unlock-screen', unlock);
   panel.once('closed', () => {
     ipcMain.off('avatar:panel', command);
-    screen.off('display-removed', fit);
+    screen.off('display-removed', displayRemoved);
     screen.off('display-metrics-changed', fit);
     powerMonitor.off('suspend', suspend);
     powerMonitor.off('resume', resume);
-    powerMonitor.off('lock-screen', suspend);
-    powerMonitor.off('unlock-screen', resume);
+    powerMonitor.off('lock-screen', lock);
+    powerMonitor.off('unlock-screen', unlock);
   });
   fit();
 }

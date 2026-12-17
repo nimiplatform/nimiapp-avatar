@@ -1,0 +1,206 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { bindPointer } from '../src/native.ts';
+import { Box3, Group, Vector3 } from 'three';
+
+function pointer(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const calls = [];
+  const listeners = {};
+  const observe = (type, callback) => {
+    (listeners[type] ??= []).push(callback);
+  };
+  const dispatch = (type, ...payload) => {
+    for (const listener of listeners[type] ?? []) listener(...payload);
+  };
+  const shell = { addEventListener() {}, closest: () => shell };
+  const controls = { closest: () => controls };
+  class Canvas {
+    closest() {
+      return null;
+    }
+    setPointerCapture() {}
+  }
+  const canvas = new Canvas();
+  let under = canvas;
+  let opaque = true;
+  globalThis.HTMLCanvasElement = Canvas;
+  globalThis.window = {
+    avatarWindow: {
+      control: (value) => calls.push(value),
+      observe: (callback) => observe('visibility', callback),
+    },
+    innerWidth: 410,
+    innerHeight: 680,
+    addEventListener: observe,
+    setTimeout,
+    clearTimeout,
+  };
+  globalThis.document = {
+    querySelector: (selector) => (selector === 'nimi-shell' ? shell : { dataset: {} }),
+    elementFromPoint: () => under,
+    addEventListener: observe,
+  };
+  globalThis.requestAnimationFrame = () => 1;
+  t.after(() => {
+    delete globalThis.HTMLCanvasElement;
+    delete globalThis.window;
+    delete globalThis.document;
+    delete globalThis.requestAnimationFrame;
+  });
+  const stage = { canvas, hit: t.mock.fn(() => opaque), actor: { play: t.mock.fn() } };
+  bindPointer(() => stage);
+  const move = (target = under) => dispatch('mousemove', { clientX: 75, clientY: 111, target, buttons: 0 });
+  return {
+    calls,
+    move,
+    stage,
+    canvas,
+    controls,
+    dispatch,
+    show: (alpha) => {
+      opaque = alpha;
+    },
+    pointAt: (element) => {
+      under = element;
+    },
+  };
+}
+
+test('a moving silhouette releases a stationary point and restores the same point as it returns', (t) => {
+  const p = pointer(t);
+  p.move();
+  p.show(false);
+  t.mock.timers.tick(140);
+  assert.deepEqual(p.calls, ['pass']);
+  p.show(true);
+  t.mock.timers.tick(140);
+  assert.deepEqual(p.calls, ['pass', 'interactive']);
+  p.dispatch('visibility', false);
+  const reads = p.stage.hit.mock.callCount();
+  t.mock.timers.tick(800);
+  assert.equal(p.stage.hit.mock.callCount(), reads);
+});
+
+test('forwarded movement follows the actual topmost control and body, not a captured event target', (t) => {
+  const p = pointer(t);
+  p.show(false);
+  p.move();
+  p.show(true);
+  p.move(window);
+  assert.deepEqual(p.calls, ['pass', 'interactive']);
+  p.pointAt(p.controls);
+  p.show(false);
+  p.move();
+  assert.equal(p.calls.at(-1), 'interactive');
+  const reads = p.stage.hit.mock.callCount();
+  t.mock.timers.tick(800);
+  assert.equal(p.stage.hit.mock.callCount(), reads);
+});
+
+test('dragging keeps capture across transparent pixels and does not trigger a click', (t) => {
+  const p = pointer(t);
+  const start = {
+    target: p.canvas,
+    button: 0,
+    pointerId: 5,
+    clientX: 40,
+    clientY: 100,
+    screenX: -804,
+    screenY: -42,
+  };
+  p.move();
+  p.dispatch('pointerdown', start);
+  p.show(false);
+  t.mock.timers.tick(500);
+  p.dispatch('mousemove', { ...start, screenX: 804, buttons: 1 });
+  p.dispatch('pointerup', start);
+  assert.deepEqual(p.calls.slice(0, 3), ['grab', 'move', 'drop']);
+  assert.equal(p.stage.actor.play.mock.callCount(), 0);
+  p.show(true);
+  p.move();
+  p.dispatch('pointerdown', start);
+  p.dispatch('pointerup', start);
+  assert.equal(p.stage.actor.play.mock.callCount(), 1);
+});
+
+test('a same-size canvas crossing DPI boundaries keeps hit coordinates tied to the backing buffer', async (t) => {
+  // Keep the actor camera and Stage code, replacing the unavailable GPU only.
+  const stub =
+    'data:text/javascript,' +
+    encodeURIComponent(`
+    export * from '${import.meta.resolve('three')}';
+    export class WebGLRenderer {
+      domElement = {getBoundingClientRect:()=>({left:5,top:10,right:415,bottom:490,width:410,height:480})};
+      gl={readPixels:(x,y,w,h,fmt,type,pixel)=>{this.point=[x,y];pixel[3]=this.alpha}};
+      getContext(){return this.gl}
+      getPixelRatio(){return this.ratio}
+      setPixelRatio(ratio){this.ratio=ratio;this.setSize(410,480)}
+      setSize(w,h){this.gl.drawingBufferWidth=Math.floor(w*this.ratio);this.gl.drawingBufferHeight=Math.floor(h*this.ratio)}
+      render(){}
+    }
+  `);
+  const hooks = registerHooks({
+    resolve(id, ctx, next) {
+      if (id === 'three' && ctx.parentURL?.endsWith('/src/stage.ts'))
+        return { url: stub, shortCircuit: true };
+      return next(id, ctx);
+    },
+  });
+  const { Stage } = await import('../src/stage.ts');
+  hooks.deregister();
+  let tick;
+  globalThis.devicePixelRatio = 1;
+  globalThis.ResizeObserver = class {};
+  globalThis.requestAnimationFrame = (fn) => {
+    tick = fn;
+    return 1;
+  };
+  globalThis.cancelAnimationFrame = () => {};
+  t.after(() => {
+    delete globalThis.devicePixelRatio;
+    delete globalThis.ResizeObserver;
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+  });
+  const stage = new Stage({
+    root: new Group(),
+    bounds: new Box3(new Vector3(-1, -1, 0), new Vector3(1, 1, 0)),
+    update() {},
+    stop() {},
+  });
+  stage.resize(410, 480);
+  stage.resume();
+  for (const [ratio, lastPixel] of [
+    [1, [409, 0]],
+    [2, [819, 0]],
+    [1.25, [511, 0]],
+    [1.5, [614, 0]],
+    [3, [819, 0]],
+  ]) {
+    globalThis.devicePixelRatio = ratio;
+    tick(performance.now());
+    stage.renderer.alpha = 21;
+    assert.equal(stage.hit(414.99, 489.99), true);
+    assert.deepEqual(stage.renderer.point, lastPixel);
+    stage.renderer.alpha = 20;
+    assert.equal(stage.hit(5, 10), false);
+    assert.deepEqual(stage.renderer.point, [0, stage.renderer.gl.drawingBufferHeight - 1]);
+    assert.equal(stage.hit(415, 490), false);
+  }
+  stage.pause();
+});
+
+test('recall samples the current cursor without movement and stops checking on exit', (t) => {
+  const p = pointer(t);
+  p.dispatch('visibility', false);
+  p.show(false);
+  p.dispatch('visibility', true, { x: 48, y: 113 });
+  t.mock.timers.tick(1);
+  assert.deepEqual(p.stage.hit.mock.calls[0].arguments, [48, 113]);
+  assert.deepEqual(p.calls, ['pass']);
+  p.dispatch('mouseleave');
+  t.mock.timers.tick(400);
+  assert.equal(p.stage.hit.mock.callCount(), 1);
+});

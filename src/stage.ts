@@ -93,6 +93,10 @@ export class Stage {
     const tick = (now: number) => {
       this.actor.update(Math.max(0, Math.min(0.08, (now - this.#last) / 1000)), this.#mouth());
       this.#last = now;
+      // A move to a different display may change the backing scale without
+      // changing CSS size, in which case ResizeObserver need not fire.
+      const ratio = Math.min(devicePixelRatio, 2);
+      if (this.renderer.getPixelRatio() !== ratio) this.renderer.setPixelRatio(ratio);
       this.renderer.render(this.scene, this.camera);
       this.#frame = requestAnimationFrame(tick);
     };

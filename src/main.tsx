@@ -629,7 +629,7 @@ bindPointer(() => companion.stage);
 native.observe(companion.visible);
 window.addEventListener('pagehide', () => void companion.dispose());
 window.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') hide();
+  if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) hide();
 });
 void waitForNimiShell()
   .then((shell) => {
