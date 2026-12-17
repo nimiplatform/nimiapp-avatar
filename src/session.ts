@@ -62,6 +62,7 @@ export class Companion {
   #release?: Promise<void>;
   #lastVisibility = Promise.resolve();
   #stopped = false;
+  #connectionIssue = '';
 
   constructor(target: HTMLElement, notify: (change: View) => void) {
     this.#target = target;
@@ -83,6 +84,7 @@ export class Companion {
     this.#scope = scope ?? undefined;
     clearTimeout(this.#poller);
     this.#receiver = undefined;
+    this.#connectionIssue = '';
     this.#load?.abort();
     this.#set({ busy: false });
     if (previous) void this.#retire().catch(this.report);
@@ -108,6 +110,8 @@ export class Companion {
         ...(current ? { displayId: current.displayId } : {}),
       });
       if (scope !== this.#scope || current !== this.#view.display || this.#stopped) return;
+      if (this.#connectionIssue === this.#view.error && this.#connectionIssue) this.dismiss();
+      this.#connectionIssue = '';
       if (next.state === 'prepare' || (next.state === 'active' && !current))
         await this.#admit(next, scope, client);
       else if (
@@ -125,7 +129,13 @@ export class Companion {
     } catch (error) {
       if (scope !== this.#scope || this.#stopped) return;
       if (this.#view.display) await this.#retire().catch(this.report);
-      this.report(error);
+      const reason = error instanceof Error ? error.message : String(error);
+      const message =
+        reason === 'local-app-operation-unsupported'
+          ? '当前 Nimi 版本尚不支持桌面接收。请更新 Nimi 并重新打开，或先在本机预览。'
+          : reason;
+      if (this.#connectionIssue !== message) this.report(message);
+      this.#connectionIssue = message;
     } finally {
       if (scope === this.#scope && !this.#stopped)
         this.#poller = setTimeout(() => void this.#poll(scope, client), 450);
