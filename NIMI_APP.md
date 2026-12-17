@@ -18,7 +18,9 @@ The timer starts at confirmation and includes connection time. The app hangs up 
 
 ## Your files and privacy
 
-Nimi Runtime stores partner conversations and the selected work. Unsent text and pending message receipts stay in this app's Nimi-managed storage. The app reads model and audio bytes for the selected display. Revoking access stops future reads. A recipient can already have received those bytes.
+**Save a separate copy of any unsent text before uninstalling.** You can resume a draft only with the same account and partner under the original app registration. If you reinstall and register again, the new installation won’t automatically restore drafts or send pending messages on your behalf. Your conversation history and selected work remain in Nimi Runtime.
+
+Nimi manages this app’s private storage for drafts and pending message receipts. The app reads model and audio bytes for the selected display. Revoking access stops future reads. A recipient can already have received those bytes.
 
 Home and local preview open one VRM body, optionally with its matching LINEAR listening VRMA, or a layered GLB with a Listening motion. The 2D motion is baked, so its mouth cannot follow a live voice. Preview does not change a partner's saved work. Live2D is not included. Window controls are currently in Chinese.
 
