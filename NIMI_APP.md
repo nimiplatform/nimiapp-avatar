@@ -4,7 +4,11 @@ Select a partner in Nimi Home or Zhiyu and choose Nimi Avatar for the desktop. R
 
 Drag the character to move it. Click it to play a listening motion when available. In the menu, adjust size, keep the window above others, mute this window or ask the partner to stay quiet across display apps. Hiding stops capture and playback. Reopen from Home to recall the selected partner.
 
-Type a message or choose Record, then finish to transcribe and send. Cancel discards unfinished input. To transcribe a recording up to 6 MiB, choose 转写录音文件 in the menu. Review the draft and send it when ready. Voice calls need microphone permission and a configured service. Speech, transcription and AI replies can use cloud services and incur charges. An explicit read-aloud request applies only to this window. Check an uncertain send before trying to continue it.
+Type a message or choose Record, then finish to transcribe and send. Cancel discards unfinished input. To transcribe a recording up to 6 MiB, choose 转写录音文件 in the menu. Review the draft and send it when ready. Speech, transcription and AI replies can use cloud services and incur charges. An explicit read-aloud request applies only to this window. Check an uncertain send before trying to continue it.
+
+## Voice calls
+
+In Nimi Home, open the partner’s model settings and choose a real-time voice model that supports manual turn control. Models that only support continuous conversation cannot start a partner call. Microphone access is requested after the call opens. If the model is incompatible, your draft stays in the composer and you can keep typing.
 
 ## Your files and privacy
 

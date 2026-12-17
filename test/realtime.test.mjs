@@ -115,3 +115,66 @@ test('real-time interruption names the original output and retries a failed clos
   assert.deepEqual(close.mock.calls[0].arguments, close.mock.calls[1].arguments);
   assert.equal(appendInput.mock.callCount(), 0);
 });
+
+test('an unsupported option after successful admission is not attributed to manual turns', async (t) => {
+  const issue = Object.assign(Error('ai-media-option-unsupported'), {
+    reasonCode: 'ai-media-option-unsupported',
+  });
+  const appendInput = t.mock.fn();
+  const session = {
+    open: async () => opened,
+    subscribe: async () => {
+      throw issue;
+    },
+    appendInput,
+    close: async () => closed,
+  };
+  const call = new Call(
+    { agentRealtime: session },
+    scope,
+    new VoiceOutput(() => {}),
+    () => {},
+    () => {},
+  );
+  await assert.rejects(call.start(), { message: 'ai-media-option-unsupported' });
+  assert.equal(appendInput.mock.callCount(), 0);
+});
+
+test('manual admission preserves the original reason and ignores unrelated structured failures', async () => {
+  const startWith = async (issue) => {
+    const call = new Call(
+      {
+        agentRealtime: {
+          open: async () => {
+            throw issue;
+          },
+        },
+      },
+      scope,
+      new VoiceOutput(() => {}),
+      () => {},
+      () => {},
+    );
+    return call.start();
+  };
+  await assert.rejects(
+    startWith(
+      Object.assign(Error('Unavailable model option'), { reasonCode: 'AI_MEDIA_OPTION_UNSUPPORTED' }),
+    ),
+    {
+      reasonCode: 'AI_MEDIA_OPTION_UNSUPPORTED',
+      message: /手动轮次/,
+      retryable: false,
+    },
+  );
+  await assert.rejects(startWith(Error('ai-media-option-unsupported')), { message: /手动轮次/ });
+  await assert.rejects(
+    startWith(
+      Object.assign(Error('ai-media-option-unsupported'), { reasonCode: 'local-app-access-denied' }),
+    ),
+    {
+      reasonCode: 'local-app-access-denied',
+      message: 'ai-media-option-unsupported',
+    },
+  );
+});

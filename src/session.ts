@@ -434,6 +434,7 @@ export class Companion {
   async beginCall() {
     const { display, visible, muted } = this.#view;
     if (!display || !this.#scope || !visible || muted || this.call) return;
+    this.dismiss();
     this.#audio.stop();
     const { agentHandle, conversationAnchorId } = display;
     const lease = this.#lease;

@@ -74,12 +74,17 @@ function receiverTest(t, onRelease, work = { format: 'self', hasMotion: false })
           { agentHandle: 'partner', agentBinding: 'agent_binding_' + 'x'.repeat(43) },
         ],
       },
-      storage: { readJson: async () => ({ value: { version: 1, draft: '', submission: null } }) },
+      storage: {
+        readJson: async () => ({ value: { version: 1, draft: '', submission: null } }),
+        writeJson: async (_, value) => ({ value }),
+      },
     },
   };
   let state;
+  const callStates = [];
   const companion = new Companion({}, (view) => {
     state = view;
+    if (view.call) callStates.push(view.call);
   });
   globalThis.window = { avatarWindow: { control: (action) => actions.push({ action }) } };
   t.after(async () => {
@@ -102,6 +107,8 @@ function receiverTest(t, onRelease, work = { format: 'self', hasMotion: false })
   companion.connect(scope);
   return {
     actions,
+    client: scope.client,
+    callStates,
     companion,
     first,
     next,
@@ -229,4 +236,68 @@ test('reject a mixed GLB and VRMA handoff without reading or activating material
   await turn();
   assert.equal(r.state().display, undefined);
   assert.deepEqual(r.actions, [{ action: 'poll' }, { action: 'reject', displayId: 'd1' }]);
+});
+
+test('manual-turn admission failure explains the model change without recording or disturbing a typed draft', async (t) => {
+  const r = receiverTest(t);
+  await turn();
+  const { client, companion, callStates } = r;
+  const original = '今天去海边吗？';
+  companion.chat.edit(original);
+  const failure = Object.assign(Error('ai-media-option-unsupported'), {
+    reasonCode: 'ai-media-option-unsupported',
+  });
+  const open = t.mock.fn(async () => {
+    throw failure;
+  });
+  const subscribe = t.mock.fn();
+  const appendInput = t.mock.fn();
+  const close = t.mock.fn();
+  const send = t.mock.fn();
+  const transcribeVoice = t.mock.fn();
+  client.agentRealtime = { open, subscribe, appendInput, close };
+  Object.assign(client.conversation, { send, transcribeVoice });
+  await companion.beginCall().catch(companion.report);
+  const view = r.state();
+  assert.match(view.error, /Nimi Home/);
+  assert.match(view.error, /伙伴.*模型/);
+  assert.match(view.error, /手动轮次/);
+  assert.doesNotMatch(view.error, /ai-media-option-unsupported/);
+  assert.equal(view.call, undefined);
+  assert.equal(companion.call, undefined);
+  assert.equal(view.recording, 'idle');
+  assert.equal(view.playing, false);
+  assert.equal(view.chat.text, original);
+  assert.equal(view.chat.pending, null);
+  assert.equal(open.mock.callCount(), 1);
+  assert.equal(open.mock.calls[0].arguments[0].turnDetection, 'manual');
+  assert.ok(callStates.some((state) => state.error?.message === view.error));
+  assert.ok(callStates.every((state) => state.capture === 'idle'));
+  for (const operation of [send, transcribeVoice, subscribe, appendInput, close])
+    assert.equal(operation.mock.callCount(), 0);
+  assert.deepEqual(
+    r.actions.slice(-2).map((entry) => entry.action),
+    ['muted', 'visible'],
+  );
+  companion.dismiss();
+  await r.poll();
+  assert.equal(r.state().error, '');
+  assert.equal(r.state().chat.text, original);
+  assert.equal(open.mock.callCount(), 1);
+});
+
+test('another media operation or a different call failure keeps its own explanation', async (t) => {
+  const r = receiverTest(t);
+  await turn();
+  r.companion.report(Error('ai-media-option-unsupported'));
+  assert.equal(r.state().error, 'ai-media-option-unsupported');
+  r.client.agentRealtime = {
+    open: async () => {
+      throw Object.assign(Error('ai-provider-rate-limited'), { reasonCode: 'ai-provider-rate-limited' });
+    },
+  };
+  const opening = r.companion.beginCall().catch(r.companion.report);
+  assert.equal(r.state().error, '');
+  await opening;
+  assert.equal(r.state().error, 'ai-provider-rate-limited');
 });
