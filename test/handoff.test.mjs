@@ -1690,15 +1690,13 @@ test('a lost acknowledgement can be retried on the same display without being ha
   assert.equal(r.first.dispose.mock.callCount(), 1);
 });
 
-test('explicit recording retry clears only an earlier capture error and never retries itself', async (t) => {
-  const r = receiverTest(t);
-  await turn();
+function recordingDevices(t) {
+  const streams = [];
   const trackStop = t.mock.fn();
   const getUserMedia = t.mock.fn(async () => {
-    return audioStream(trackStop);
-  });
-  getUserMedia.mock.mockImplementationOnce(async () => {
-    throw new DOMException('private', 'NotAllowedError');
+    const stream = audioStream(trackStop);
+    streams.push(stream);
+    return stream;
   });
   navigator.mediaDevices = { getUserMedia };
   globalThis.MediaRecorder = class extends EventTarget {
@@ -1714,6 +1712,17 @@ test('explicit recording retry clears only an earlier capture error and never re
   t.after(() => {
     delete navigator.mediaDevices;
     delete globalThis.MediaRecorder;
+  });
+
+  return { trackStop, getUserMedia, streams };
+}
+
+test('explicit recording retry clears only an earlier capture error and never retries itself', async (t) => {
+  const r = receiverTest(t);
+  await turn();
+  const { trackStop, getUserMedia } = recordingDevices(t);
+  getUserMedia.mock.mockImplementationOnce(async () => {
+    throw new DOMException('private', 'NotAllowedError');
   });
   r.companion.chat.edit('保留');
   const start = () => r.companion.input.start().catch(r.companion.report);
@@ -1734,4 +1743,40 @@ test('explicit recording retry clears only an earlier capture error and never re
   assert.equal(trackStop.mock.callCount(), 2);
   assert.equal(r.state().chat.text, '保留');
   assert.equal(r.state().chat.pending, null);
+});
+
+test('the panel sees lost input immediately, keeps the draft and ignores retired tracks after switching', async (t) => {
+  const r = receiverTest(t);
+  await turn();
+  const { streams, getUserMedia } = recordingDevices(t);
+  const transcribeVoice = t.mock.fn(),
+    send = t.mock.fn();
+  Object.assign(r.client.conversation, { transcribeVoice, send });
+  r.companion.chat.edit('不发送的文字');
+  const first = r.companion.input;
+  await first.start();
+  const track = streams[0].getAudioTracks()[0];
+  track.readyState = 'ended';
+  track.dispatchEvent(new Event('ended'));
+  await turn();
+  assert.equal(r.state().recording, 'idle');
+  assert.match(r.state().error, /中断.*丢弃/);
+  assert.equal(r.state().chat.text, '不发送的文字');
+  await first.finish(send);
+  assert.equal(getUserMedia.mock.callCount(), 1);
+  await first.start();
+  assert.equal(r.state().error, '');
+  r.switch();
+  r.successor.resolve(r.next);
+  await r.poll();
+  assert.equal(r.state().display.displayId, 'd2');
+  await r.companion.input.start();
+  streams[1].dispatchEvent(new Event('inactive'));
+  await turn();
+  assert.equal(r.state().recording, 'recording');
+  assert.equal(r.state().error, '');
+  assert.equal(transcribeVoice.mock.callCount(), 0);
+  assert.equal(send.mock.callCount(), 0);
+  assert.equal(r.state().chat.pending, null);
+  await r.companion.input.cancel();
 });

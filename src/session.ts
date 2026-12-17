@@ -320,10 +320,11 @@ export class Companion {
         createBrowserAppConversationHostPort().voiceInput,
         scope.client.conversation,
         bound,
-        (recording) => {
+        (recording, interruption) => {
           if (lease.signal.aborted) return;
           if (recording === 'requesting' && this.#recordingError) this.dismiss();
           this.#set({ recording });
+          if (interruption) this.report(interruption);
         },
       );
       void this.chat.open().catch((error) => {

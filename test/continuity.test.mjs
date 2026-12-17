@@ -21,13 +21,10 @@ const active = {
 
 test('stop during the transcription return prevents a new message', async () => {
   const pending = Promise.withResolvers();
-  let count = 0,
-    submitted = false;
+  let submitted = false;
   const port = {
-    record: async () =>
-      count++
-        ? { status: 'recorded', bytes: new Uint8Array([1]), mimeType: 'audio/webm' }
-        : { status: 'recording' },
+    start: async () => ({ status: 'recording' }),
+    finish: async () => ({ status: 'recorded', bytes: new Uint8Array([1]), mimeType: 'audio/webm' }),
     cancel: async () => {},
   };
   const capture = new VoiceInput(
@@ -252,7 +249,7 @@ test('file transcription stages text without capturing the microphone or committ
   const drafts = [];
   const request = [];
   const capture = new VoiceInput(
-    { record: () => assert.fail('No microphone for audio files'), cancel: async () => {} },
+    { start: () => assert.fail('No microphone for audio files'), cancel: async () => {} },
     {
       transcribeVoice: async (input) => {
         request.push(input);
@@ -387,22 +384,107 @@ test('a suspended playback write cannot outlive its exact track or affect a new 
 
 test('device interruption discards the recording without transcribing or submitting', async (t) => {
   const states = [];
-  const record = t.mock.fn(async () => ({
+  const start = t.mock.fn(async () => ({ status: 'recording' }));
+  const finish = t.mock.fn(async () => ({
     status: 'unavailable',
     reasonCode: 'MICROPHONE_UNAVAILABLE',
     message: 'private',
   }));
-  record.mock.mockImplementationOnce(async () => ({ status: 'recording' }));
   const transcribeVoice = t.mock.fn();
-  const capture = new VoiceInput({ record, cancel: async () => {} }, { transcribeVoice }, scope, (state) =>
-    states.push(state),
+  const capture = new VoiceInput(
+    { start, finish, cancel: async () => {} },
+    { transcribeVoice },
+    scope,
+    (state) => states.push(state),
   );
   const send = t.mock.fn();
   await capture.start();
   await assert.rejects(capture.finish(send), /中断.*丢弃.*重新录/);
   await capture.finish(send);
   assert.equal(states.at(-1), 'idle');
-  assert.equal(record.mock.callCount(), 2);
+  assert.equal(start.mock.callCount(), 1);
+  assert.equal(finish.mock.callCount(), 1);
   assert.equal(transcribeVoice.mock.callCount(), 0);
   assert.equal(send.mock.callCount(), 0);
+});
+
+const interrupted = { status: 'unavailable', reasonCode: 'MICROPHONE_UNAVAILABLE', message: 'private' };
+
+test('an unexpected stop immediately retires just its own recording', async (t) => {
+  const notify = t.mock.fn();
+  const listeners = [];
+  const start = t.mock.fn(async (onInterrupted) => {
+    listeners.push(onInterrupted);
+    return { status: 'recording' };
+  });
+  const finish = t.mock.fn();
+  const cancel = t.mock.fn(async () => {});
+  const transcribeVoice = t.mock.fn();
+  const send = t.mock.fn();
+  const input = new VoiceInput({ start, finish, cancel }, { transcribeVoice }, scope, notify);
+  await input.start();
+  await input.cancel();
+  await input.start();
+  listeners[0](interrupted);
+  assert.equal(notify.mock.calls.at(-1).arguments[0], 'recording');
+  listeners[1](interrupted);
+  const [state, error] = notify.mock.calls.at(-1).arguments;
+  assert.equal(state, 'idle');
+  assert.match(error.message, /中断.*丢弃.*重新录/);
+  assert.doesNotMatch(error.message, /private/);
+  const count = notify.mock.callCount();
+  listeners[1](interrupted);
+  await input.finish(send);
+  assert.equal(notify.mock.callCount(), count);
+  assert.equal(start.mock.callCount(), 2);
+  assert.equal(finish.mock.callCount(), 0);
+  assert.equal(cancel.mock.callCount(), 1);
+  assert.equal(transcribeVoice.mock.callCount(), 0);
+  assert.equal(send.mock.callCount(), 0);
+});
+
+test('a capture ending before start continuation cannot be resurrected by its ready result', async (t) => {
+  const notify = t.mock.fn();
+  const start = async (onInterrupted) => {
+    onInterrupted(interrupted);
+    return { status: 'recording' };
+  };
+  const input = new VoiceInput({ start }, {}, scope, notify);
+  await input.start();
+  assert.deepEqual(
+    notify.mock.calls.map((c) => c.arguments[0]),
+    ['requesting', 'idle'],
+  );
+  assert.match(notify.mock.calls.at(-1).arguments[1].message, /中断/);
+});
+
+test('explicit finish owns the clip even if an old interruption callback arrives during finalization', async (t) => {
+  let listener;
+  const result = Promise.withResolvers();
+  const states = [];
+  const port = {
+    start: async (onInterrupted) => {
+      listener = onInterrupted;
+      return { status: 'recording' };
+    },
+    finish: t.mock.fn(() => result.promise),
+  };
+  const transcribeVoice = t.mock.fn(async () => ({ text: '新的录音' }));
+  const send = t.mock.fn(async () => {});
+  const input = new VoiceInput(port, { transcribeVoice }, scope, (state, issue) =>
+    states.push({ state, issue }),
+  );
+  await input.start();
+  const completion = input.finish(send);
+  listener(interrupted);
+  assert.equal(states.at(-1).state, 'transcribing');
+  result.resolve({ status: 'recorded', mimeType: 'audio/webm', bytes: Uint8Array.of(1, 2) });
+  await completion;
+  listener(interrupted);
+  assert.equal(states.at(-1).state, 'idle');
+  assert.ok(states.every((state) => !state.issue));
+  assert.equal(port.finish.mock.callCount(), 1);
+  assert.equal(transcribeVoice.mock.callCount(), 1);
+  assert.equal(send.mock.callCount(), 1);
+  assert.equal(send.mock.calls[0].arguments[0], '新的录音');
 });

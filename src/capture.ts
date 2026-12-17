@@ -8,11 +8,15 @@ export type Recording = 'idle' | 'requesting' | 'recording' | 'transcribing';
 
 export class RecordingError extends Error {}
 
+function interruptedRecording() {
+  return new RecordingError('录音中断，本次录音已丢弃。请检查麦克风权限和连接后重新录制。');
+}
+
 export class VoiceInput {
   #port: AppConversationHostPort['voiceInput'];
   #client: Pick<NimiLocalAppConversationClient, 'transcribeVoice'>;
   #scope: LocalAppConversationScope;
-  #changed: (state: Recording) => void;
+  #changed: (state: Recording, interruption?: RecordingError) => void;
   #operation?: AbortController;
   #state: Recording = 'idle';
 
@@ -20,7 +24,7 @@ export class VoiceInput {
     port: AppConversationHostPort['voiceInput'],
     client: Pick<NimiLocalAppConversationClient, 'transcribeVoice'>,
     scope: LocalAppConversationScope,
-    changed: (state: Recording) => void,
+    changed: (state: Recording, interruption?: RecordingError) => void,
   ) {
     this.#port = port;
     this.#client = client;
@@ -28,9 +32,9 @@ export class VoiceInput {
     this.#changed = changed;
   }
 
-  #update(state: Recording) {
+  #update(state: Recording, interruption?: RecordingError) {
     this.#state = state;
-    this.#changed(state);
+    this.#changed(state, interruption);
   }
 
   async start() {
@@ -39,15 +43,21 @@ export class VoiceInput {
     this.#operation = operation;
     this.#update('requesting');
     try {
-      const result = await this.#port.record();
+      const result = await this.#port.start(() => {
+        // Cancellation, a later recording and an explicit finish own their
+        // own outcomes. The Host has already discarded interrupted audio.
+        if (this.#operation !== operation || operation.signal.aborted || this.#state === 'transcribing')
+          return;
+        this.#operation = undefined;
+        operation.abort();
+        this.#update('idle', interruptedRecording());
+      });
       if (operation.signal.aborted) return;
-      if (result.status !== 'recording') {
-        if (result.status === 'unavailable') {
-          if (result.reasonCode === 'MICROPHONE_PERMISSION_DENIED')
-            throw new RecordingError('未获麦克风权限。请在系统隐私设置允许 Nimi Avatar 使用麦克风。');
-          if (result.reasonCode === 'MICROPHONE_DEVICE_UNAVAILABLE')
-            throw new RecordingError('未检测到可用麦克风。请检查设备连接后重新录制。');
-        }
+      if (result.status === 'unavailable') {
+        if (result.reasonCode === 'MICROPHONE_PERMISSION_DENIED')
+          throw new RecordingError('未获麦克风权限。请在系统隐私设置允许 Nimi Avatar 使用麦克风。');
+        if (result.reasonCode === 'MICROPHONE_DEVICE_UNAVAILABLE')
+          throw new RecordingError('未检测到可用麦克风。请检查设备连接后重新录制。');
         throw new RecordingError('无法开始录音，请检查麦克风是否可用。');
       }
       this.#update('recording');
@@ -64,9 +74,9 @@ export class VoiceInput {
     await this.#transcribe(
       this.#operation.signal,
       async () => {
-        const result = await this.#port.record();
+        const result = await this.#port.finish();
         if (result.status === 'unavailable' && result.reasonCode === 'MICROPHONE_UNAVAILABLE')
-          throw new RecordingError('录音中断，本次录音已丢弃。请检查麦克风权限和连接后重新录制。');
+          throw interruptedRecording();
         if (result.status !== 'recorded') throw new RecordingError('未收到有效录音，请重新录制。');
         return result;
       },
