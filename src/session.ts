@@ -4,6 +4,7 @@ import type { NimiAgentRealtimeSessionState } from '@nimiplatform/kit/features/a
 import { observeAppearance } from './appearance.ts';
 import { VoiceOutput } from './audio.ts';
 import { VoiceInput, type Recording } from './capture.ts';
+import { latestReadableId } from './captions.ts';
 import { Call } from './call.ts';
 import { Conversation, newChat, type Chat } from './conversation.ts';
 import { material, eligible, SpeechOrder, type Display, type Receiver } from './display.ts';
@@ -341,6 +342,7 @@ export class Companion {
     const scope = this.#scope;
     const lease = this.#lease;
     if (!display || !scope || !lease || this.#view.muted || !this.#view.visible || this.call) return;
+    if (latestReadableId(this.#view.chat.projection) !== messageId) return;
     const { agentHandle, conversationAnchorId } = display;
     const { conversation } = scope.client;
     const bound = { agentHandle, conversationAnchorId };

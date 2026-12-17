@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Companion } from '../src/session.ts';
+import { captionLines, latestReadableId } from '../src/captions.ts';
 import { callStatus } from '../src/call.ts';
 import { Stage } from '../src/stage.ts';
 
@@ -690,4 +691,90 @@ test('timeout while closing reports unconfirmed closure without leaking details 
   assert.doesNotMatch(view.error, /private|未开始收音/);
   assert.match(callStatus(view.call, ''), /仍在计费/);
   await r.companion.closeCall();
+});
+
+test('timed hangup never finalizes conversation text or reads the preceding reply', async (t) => {
+  const r = timedConversation(t);
+  const pending = Promise.withResolvers();
+  const interrupt = Promise.withResolvers();
+  const done = Promise.withResolvers();
+  const anchor = { conversationAnchorId: 'home' };
+  const previous = {
+    turnId: 'earlier',
+    messageId: 'accepted',
+    role: 'assistant',
+    partial: false,
+    parts: [{ kind: 'text', text: '相同的文字' }],
+  };
+  const input = { ...previous, turnId: 'now', messageId: 'input', role: 'user' };
+  const prefix = { ...previous, turnId: 'now', messageId: 'prefix', partial: true };
+  let snapshot = {
+    ...anchor,
+    throughSequence: '1',
+    state: { textTurnId: null },
+    actions: [],
+    voices: [],
+    turns: [{ turnId: 'earlier', status: 'completed' }],
+    messages: [previous],
+  };
+  const base = { ...anchor, turnId: 'now' };
+  Object.assign(r.client.conversation, {
+    renderVoice: t.mock.fn(),
+    snapshot: async () => snapshot,
+    subscribe: async () => ({
+      async *[Symbol.asyncIterator]() {
+        await pending.promise;
+        yield { ...base, sequence: '2', type: 'turn-started' };
+        yield { ...base, sequence: '3', type: 'message-committed', message: input };
+        yield { ...anchor, sequence: '4', type: 'state-changed', state: { textTurnId: 'now' } };
+        yield { ...base, sequence: '5', type: 'message-committed', message: prefix };
+        await interrupt.promise;
+        yield { ...base, sequence: '6', type: 'turn-interrupted', reason: 'user_cancel' };
+        await done.promise;
+      },
+      cancel: async () => done.resolve(),
+    }),
+  });
+  await turn();
+  const projection = () => r.state().chat.projection;
+  const latest = () => captionLines(projection(), false);
+  r.companion.chat.edit('不发送的草稿');
+  assert.equal(latestReadableId(projection()), previous.messageId);
+  await r.companion.beginCall(true);
+  await r.companion.call.speak();
+  pending.resolve();
+  await turn();
+  await r.advance(10000);
+  assert.equal(r.state().call, undefined);
+  assert.equal(r.realtime.close.mock.callCount(), 1);
+  assert.equal(latest().at(-1).label, '回复中');
+  assert.equal(latestReadableId(projection()), undefined);
+  snapshot = {
+    ...snapshot,
+    throughSequence: '7',
+    messages: [previous, input, prefix],
+    turns: [...snapshot.turns, { turnId: 'now', status: 'interrupted', terminalReason: 'user_cancel' }],
+  };
+  interrupt.resolve();
+  await turn();
+  assert.equal(projection().throughSequence, '7');
+  assert.deepEqual(
+    latest().map(({ key, label }) => [key, label]),
+    [
+      ['input', ''],
+      ['prefix', '回复已中断'],
+    ],
+  );
+  assert.deepEqual(
+    captionLines(projection(), true).map(({ text }) => text),
+    Array(3).fill('相同的文字'),
+  );
+  assert.equal(latestReadableId(projection()), undefined);
+  await r.companion.read('accepted');
+  await r.companion.read('prefix');
+  assert.equal(r.client.conversation.renderVoice.mock.callCount(), 0);
+  await r.companion.refresh();
+  assert.equal(latest().at(-1).label, '回复已中断');
+  assert.equal(r.state().chat.text, '不发送的草稿');
+  assert.equal(r.state().chat.pending, null);
 });

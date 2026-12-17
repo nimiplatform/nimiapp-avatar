@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import { Companion, emptyView, type View } from './session.ts';
+import { captionLines, latestReadableId } from './captions.ts';
 import { callStatus } from './call.ts';
 import { bindPointer } from './native.ts';
 import './style.css';
@@ -66,19 +67,13 @@ function Panel({ view }: { view: View }) {
   const transcript = useRef<HTMLDivElement>(null);
   const { chat, display, preview, recording, call } = view;
   const { projection, pending } = chat;
-  const messages = projection?.messages ?? [];
   const turn = projection?.state.textTurnId;
-  const delta = turn ? projection?.transientByTurn[turn]?.text : '';
-  const latest = messages.findLast(
-    (item) => item.role === 'assistant' && !item.partial && item.parts.some((p) => p.kind === 'text'),
+  const latest = latestReadableId(projection);
+  const lines = captionLines(
+    projection,
+    history,
+    view.playing ? { messageId: view.reading, turnId: display?.voiceTurnRef } : undefined,
   );
-  const spoken = view.playing
-    ? messages.findLast(
-        (item) =>
-          item.role === 'assistant' &&
-          (view.reading ? item.messageId === view.reading : item.turnId === display?.voiceTurnRef),
-      )
-    : undefined;
   const inFlight = recording !== 'idle';
   const active = Boolean(preview || display);
   const inputDisabled =
@@ -323,29 +318,24 @@ function Panel({ view }: { view: View }) {
         )}
         {display && view.visible && (
           <>
-            {!call && (messages.length > 0 || delta) && (
+            {!call && lines.length > 0 && (
               <div data-panel className="glass captions">
                 <div ref={transcript} className={history ? 'history' : 'latest'} aria-live="polite">
-                  {(history ? messages : spoken ? [spoken] : messages.slice(delta ? -1 : -2)).map(
-                    (item) => (
-                      <p key={item.messageId} className={item.role}>
+                  {lines.map((line) => (
+                    <p key={line.key} className={line.role}>
+                      {line.role !== 'outcome' && (
                         <b>
-                          {item.role === 'user'
+                          {line.role === 'user'
                             ? '我'
-                            : item.role === 'assistant'
+                            : line.role === 'assistant'
                               ? display.displayName
                               : '应用'}
                         </b>
-                        {item.parts.map((p) => (p.kind === 'text' ? p.text : '[图片]')).join('')}
-                      </p>
-                    ),
-                  )}
-                  {delta && !spoken && (
-                    <p>
-                      <b>{display.displayName}</b>
-                      {delta}
+                      )}
+                      {line.text}
+                      {line.label && <span className="reply-status">{line.label}</span>}
                     </p>
-                  )}
+                  ))}
                 </div>
                 <div className="row">
                   <button onClick={() => setHistory(!history)}>{history ? '收起' : '最近对话'}</button>
@@ -360,8 +350,8 @@ function Panel({ view }: { view: View }) {
                   ) : (
                     latest && (
                       <button
-                        disabled={view.muted || !!turn || !!upload}
-                        onClick={() => setConfirm({ messageId: latest.messageId })}
+                        disabled={view.muted || !!upload}
+                        onClick={() => setConfirm({ messageId: latest })}
                       >
                         <Volume2 />
                         朗读
@@ -454,7 +444,7 @@ function Panel({ view }: { view: View }) {
                         view.muted ||
                         inFlight ||
                         !!call ||
-                        (confirm !== 'call' && confirm.messageId !== latest?.messageId)
+                        (confirm !== 'call' && confirm.messageId !== latest)
                       }
                       onClick={() => {
                         if (confirm === 'call') run(companion.beginCall(limitChoice.current?.checked));

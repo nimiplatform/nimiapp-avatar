@@ -305,6 +305,13 @@ small {
 .captions .user b {
   color: #397675;
 }
+.captions .reply-status {
+  display: inline-block;
+  margin-inline-start: 6px;
+  color: #744017;
+  font-size: 12px;
+  font-weight: 600;
+}
 .captions .row {
   justify-content: space-between;
 }
