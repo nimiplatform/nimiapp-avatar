@@ -6,19 +6,32 @@ import {
 } from '@nimiplatform/kit/features/agent-realtime';
 import type { LocalAppConversationScope } from '@nimiplatform/kit/features/chat/headless';
 import type { NimiAppRuntimeClient, NimiLocalAppClient } from '@nimiplatform/sdk/app';
-import { createNimiError, extractNimiErrorFields, type NimiError } from '@nimiplatform/sdk/types';
+import { createNimiError, isNimiError, type NimiError } from '@nimiplatform/sdk/types';
 import type { VoiceOutput } from './audio.ts';
 
 function nativeClient(client: NimiAppRuntimeClient): client is NimiLocalAppClient {
   return 'agentRealtime' in client;
 }
 
+const quotaHint = 'replenish_provider_balance_or_adjust_quota';
+
 // Admission, live input and hangup may return the same public code. Never
 // put transport text, provider details, or credentials into the call panel.
 function callFailure(cause: unknown, phase: 'open' | 'live' | 'close'): NimiError {
-  const fields = extractNimiErrorFields(cause);
-  const reason = fields.reasonCode || fields.code || fields.message || '';
-  const key = reason.toLowerCase().replaceAll('_', '-');
+  // Kit wraps post-admission failures with asNimiError, which may infer fields
+  // from message text. Read the original bridge fields as a pair instead.
+  const wrapped = phase !== 'open' && isNimiError(cause) ? cause : undefined;
+  const source = wrapped?.cause ?? cause;
+  const fields = source && typeof source === 'object' ? source : {};
+  const reasonCode =
+    'reasonCode' in fields && typeof fields.reasonCode === 'string' && fields.reasonCode
+      ? fields.reasonCode
+      : wrapped?.source === 'sdk' && wrapped.reasonCode.startsWith('KIT_AGENT_REALTIME_')
+        ? wrapped.reasonCode
+        : 'KIT_AGENT_REALTIME_RUNTIME_FAILED';
+  const hint = 'actionHint' in fields ? fields.actionHint : undefined;
+  const key = reasonCode.toLowerCase().replaceAll('_', '-');
+  let actionHint: string | undefined;
   const opening = phase === 'open';
   const timeout = ['ai-provider-timeout', 'operation-timeout', 'timeout'].includes(key);
   let detail: string;
@@ -37,8 +50,16 @@ function callFailure(cause: unknown, phase: 'open' | 'live' | 'close'): NimiErro
         detail = '没有实时通话权限。请在 Nimi Home 检查应用和模型的访问权限。';
         break;
       case 'ai-provider-rate-limited':
-        detail =
-          '语音服务可能已达额度上限或受到限流。请在 Nimi Home 确认所用连接，再查看服务方的使用限制。';
+        if (
+          (reasonCode === 'ai-provider-rate-limited' || reasonCode === 'AI_PROVIDER_RATE_LIMITED') &&
+          hint === quotaHint
+        ) {
+          actionHint = quotaHint;
+          detail = '实时语音服务可用额度不足。请在 Nimi Home 确认所用连接，再到服务方补充余额或调整配额。';
+        } else {
+          if (hint === 'retry_later') actionHint = hint;
+          detail = '实时语音请求受到限流。请稍后再试，或查看服务方的请求频率限制。';
+        }
         break;
       case 'ai-model-not-found':
         detail = '找不到所选实时语音模型。请在 Nimi Home 的伙伴模型设置中重新选择可用模型。';
@@ -75,7 +96,8 @@ function callFailure(cause: unknown, phase: 'open' | 'live' | 'close'): NimiErro
     }
   }
   return createNimiError({
-    reasonCode: fields.reasonCode || fields.code || 'KIT_AGENT_REALTIME_RUNTIME_FAILED',
+    reasonCode,
+    actionHint,
     message: opening ? detail + '未开始收音。' : detail,
     retryable: false,
   });

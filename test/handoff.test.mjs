@@ -300,8 +300,8 @@ test('only the call open maps rate limits and clears an earlier unrelated failur
   const opening = r.companion.beginCall().catch(r.companion.report);
   assert.equal(r.state().error, '');
   await opening;
-  assert.match(r.state().error, /额度.*限流/);
-  assert.doesNotMatch(r.state().error, /手动轮次/);
+  assert.match(r.state().error, /限流/);
+  assert.doesNotMatch(r.state().error, /手动轮次|额度|余额|配额/);
 });
 
 // Keep the real Kit session and its negotiated framing. Only the device
@@ -621,14 +621,18 @@ test('provider unavailable before capture preserves the draft, cancels the deadl
   assert.equal(r.realtime.close.mock.callCount(), 0);
 });
 
-for (const [reason, hint] of [
-  ['ai-provider-auth-failed', /连接配置.*权限/],
-  ['ai-provider-rate-limited', /额度.*限流/],
+const quotaHint = 'replenish_provider_balance_or_adjust_quota';
+const quotaAdvice = /额度不足.*Nimi Home.*连接.*补充余额.*调整配额/;
+for (const [reason, guidance, actionHint] of [
+  ['ai-provider-auth-failed', /连接配置.*权限/, quotaHint],
+  ['ai-provider-rate-limited', /限流.*稍后/, 'retry_later'],
+  ['ai-provider-rate-limited', quotaAdvice, quotaHint],
   ['ai-model-not-found', /找不到.*模型/],
   ['ai-provider-timeout', /连接超时/],
   ['OPERATION_TIMEOUT', /连接超时/],
   ['AI_PROVIDER_AUTH_FAILED', /连接配置.*权限/],
-  ['AI_PROVIDER_RATE_LIMITED', /额度.*限流/],
+  ['AI_PROVIDER_RATE_LIMITED', /限流.*稍后/, 'private details'],
+  ['AI_PROVIDER_RATE_LIMITED', quotaAdvice, quotaHint],
   ['AI_MODEL_NOT_FOUND', /找不到.*模型/],
   ['AI_REALTIME_SESSION_CLOSED', /连接.*关闭/],
   ['timeout', /连接超时/],
@@ -637,24 +641,33 @@ for (const [reason, hint] of [
   ['local-app-access-denied', /权限/],
   ['unknown', /未能建立通话/],
 ]) {
-  test(`opening failure ${reason} gives safe guidance without capture or renewal`, async (t) => {
+  test(`opening failure ${reason} with ${actionHint ?? 'no hint'} gives safe guidance without capture or renewal`, async (t) => {
     const r = timedConversation(t);
     await turn();
     r.companion.chat.edit('留给下次');
+    const send = t.mock.fn();
+    r.client.conversation.send = send;
     r.realtime.open.mock.mockImplementationOnce(async () => {
-      const error = Error('private upstream message');
-      if (reason !== 'unknown')
-        Object.assign(error, { reasonCode: reason, retryable: true, actionHint: 'private details' });
+      const error = Error('private upstream message insufficient_quota credit_balance_exhausted');
+      if (reason !== 'unknown') Object.assign(error, { reasonCode: reason, retryable: true, actionHint });
       throw error;
     });
     await r.companion.beginCall(true).catch(r.companion.report);
     await r.advance(12000);
     const view = r.state();
-    assert.match(view.error, hint);
+    assert.match(view.error, guidance);
+    if (guidance === quotaAdvice) {
+      assert.doesNotMatch(view.error, /限流|稍后/);
+      assert.ok(
+        r.callStates.some(({ error }) => error?.reasonCode === reason && error.actionHint === quotaHint),
+      );
+    } else assert.doesNotMatch(view.error, /额度|余额|配额/);
     assert.match(view.error, /未开始收音/);
-    assert.doesNotMatch(view.error, /private|手动轮次|已扣费/);
+    assert.doesNotMatch(view.error, /private|insufficient_quota|credit_balance|replenish|手动轮次|已扣费/);
     assert.equal(view.remainingSeconds, undefined);
     assert.equal(view.chat.text, '留给下次');
+    assert.equal(view.chat.pending, null);
+    assert.equal(send.mock.callCount(), 0);
     assert.equal(r.devices.getUserMedia.mock.callCount(), 0);
     assert.equal(r.realtime.open.mock.callCount(), 1);
     assert.equal(r.realtime.appendInput.mock.callCount(), 0);
