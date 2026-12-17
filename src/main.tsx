@@ -493,39 +493,44 @@ function Panel({ view }: { view: View }) {
                 </div>
               )}
               {call ? (
-                <>
-                  {view.remainingSeconds !== undefined &&
-                    view.remainingSeconds > 0 &&
-                    call.lifecycle !== 'closing' && (
-                      <strong role="timer">距自动挂断还有 {view.remainingSeconds} 秒</strong>
+                <div className="call-view">
+                  <div className="caption-nav">
+                    <span>
+                      {!call.caption ? '实时通话' : call.caption.role === 'user' ? '我的转写' : '回复文字'}
+                    </span>
+                    {view.remainingSeconds !== undefined &&
+                      view.remainingSeconds > 0 &&
+                      call.lifecycle !== 'closing' && (
+                        <strong role="timer" aria-label={`距自动挂断还有 ${view.remainingSeconds} 秒`}>
+                          剩余 {view.remainingSeconds} 秒
+                        </strong>
+                      )}
+                    {call.caption && captionOverflow && (
+                      <>
+                        <button
+                          onClick={() => {
+                            const pane = liveCaption.current;
+                            if (pane) pane.scrollTop = 0;
+                          }}
+                        >
+                          回到开头
+                        </button>
+                        <button
+                          onClick={() => {
+                            const pane = liveCaption.current;
+                            if (pane) pane.scrollTop = pane.scrollHeight;
+                          }}
+                        >
+                          查看最新
+                        </button>
+                      </>
                     )}
-                  <p role="status">{callStatus(call, view.playing, view.remainingSeconds)}</p>
-                  {call.caption && (
-                    <div key={call.caption.role}>
-                      <div className="caption-nav">
-                        <span>{call.caption.role === 'user' ? '我的语音转写' : '回复文字'}</span>
-                        {captionOverflow && (
-                          <>
-                            <button
-                              onClick={() => {
-                                const pane = liveCaption.current;
-                                if (pane) pane.scrollTop = 0;
-                              }}
-                            >
-                              回到开头
-                            </button>
-                            <button
-                              onClick={() => {
-                                const pane = liveCaption.current;
-                                if (pane) pane.scrollTop = pane.scrollHeight;
-                              }}
-                            >
-                              查看最新
-                            </button>
-                          </>
-                        )}
-                      </div>
+                  </div>
+                  <div className="call-copy">
+                    <p role="status">{callStatus(call, view.playing, view.remainingSeconds)}</p>
+                    {call.caption && (
                       <div
+                        key={call.caption.role}
                         ref={liveCaption}
                         className="live-caption"
                         role="region"
@@ -534,8 +539,8 @@ function Panel({ view }: { view: View }) {
                       >
                         {call.caption.text}
                       </div>
-                    </div>
-                  )}
+                    )}
+                  </div>
                   <div className="row">
                     {speech === 'submit' && (
                       <button className="primary" onClick={() => run(companion.call?.submit())}>
@@ -573,7 +578,7 @@ function Panel({ view }: { view: View }) {
                             : '挂断'}
                     </button>
                   </div>
-                </>
+                </div>
               ) : inFlight ? (
                 <>
                   <div className="row">

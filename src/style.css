@@ -331,28 +331,49 @@ form {
 form button {
   border-radius: 50%;
 }
+/* The tray also sets the full-body camera bounds. Size the call by the
+   viewport instead of the latest text, and scroll only the reading area. */
+.call-view {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  height: clamp(11rem, 26vh, 14rem);
+}
+.call-copy {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 0;
+}
+.call-copy [role='status'] {
+  flex: none;
+  font-size: 13px;
+  line-height: 1.45;
+}
 .caption-nav {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  justify-content: flex-end;
-  margin-top: 4px;
+  min-height: 2rem;
   font-size: 12px;
   color: #675f75;
 }
 .caption-nav span {
-  margin-right: auto;
+  margin-right: 0.75em;
+}
+.caption-nav button:first-of-type {
+  margin-left: auto;
 }
 .caption-nav button {
   min-height: 28px;
-  padding: 4px 6px;
+  padding: 4px;
   color: #5b397f;
   font-size: inherit;
 }
 .live-caption {
-  line-height: 1.55;
+  line-height: 1.5;
+  max-height: round(down, calc(100% - 2rem), 1lh);
   overflow-wrap: anywhere;
-  max-height: min(7.75em, 16vh);
+  min-height: 0;
   white-space: pre-wrap;
   overflow-anchor: none;
   overscroll-behavior: contain;
@@ -396,7 +417,6 @@ form button {
   display: block;
   color: #5b397f;
   font-variant-numeric: tabular-nums;
-  margin-bottom: 6px;
 }
 form input {
   border: 0;
