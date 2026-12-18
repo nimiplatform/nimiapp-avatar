@@ -44,17 +44,27 @@ function glb(bytes: ArrayBuffer) {
     throw new Error('作品不是完整的 GLB 2.0 文件');
   }
   const length = view.getUint32(12, true);
-  const data = JSON.parse(
-    new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes, 20, length)),
-  );
   if (
-    data.asset?.version !== '2.0' ||
-    data.buffers?.length !== 1 ||
-    data.buffers[0].uri != null ||
-    data.images?.some((image: { uri?: string }) => image.uri != null) ||
     28 + length > bytes.byteLength ||
     view.getUint32(24 + length, true) !== 0x004e4942 ||
     28 + length + view.getUint32(20 + length, true) !== bytes.byteLength
+  )
+    throw new Error('作品文件不完整，请重新导出。');
+  let data;
+  try {
+    data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes, 20, length)));
+  } catch {
+    throw new Error('作品文件已损坏，请重新导出。');
+  }
+  if (
+    data?.asset?.version !== '2.0' ||
+    !Array.isArray(data.buffers) ||
+    data.buffers.length !== 1 ||
+    !data.buffers[0] ||
+    data.buffers[0].uri != null ||
+    (data.images != null &&
+      (!Array.isArray(data.images) ||
+        data.images.some((image: { uri?: string }) => !image || image.uri != null)))
   ) {
     throw new Error('请使用资源内嵌且无需外部文件的 GLB 作品');
   }
@@ -94,18 +104,23 @@ function boundExpression(vrm: VRM, key: string) {
 async function listeningClip(bytes: ArrayBuffer, body: ArrayBuffer, vrm: VRM) {
   const json = glb(bytes);
   const { bodySha256, trigger, end } = json.asset.extras ?? {};
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', body));
-  const hex = [...digest].map((value) => value.toString(16).padStart(2, '0')).join('');
+  if (vrm.meta.metaVersion !== '1') throw new Error('播放 VRMA 动作需要 VRM 1.0 角色。');
   if (
-    vrm.meta.metaVersion !== '1' ||
-    (bodySha256 != null && bodySha256 !== hex) ||
-    (trigger != null && trigger !== 'listening') ||
-    (end != null && end !== 'return') ||
     json.extensions?.VRMC_vrm_animation?.specVersion !== '1.0' ||
-    json.animations?.length !== 1
+    !Array.isArray(json.animations) ||
+    json.animations.length !== 1 ||
+    !Array.isArray(json.animations[0]?.samplers) ||
+    !Array.isArray(json.animations[0]?.channels)
   ) {
-    throw new Error('倾听动作与所选 VRM 1.0 身体不匹配，或缺少触发与回正信息');
+    throw new Error('请选择包含一段动作的 VRMA 1.0 文件。');
   }
+  if (bodySha256 != null) {
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', body));
+    const hex = [...digest].map((value) => value.toString(16).padStart(2, '0')).join('');
+    if (bodySha256 !== hex) throw new Error('动作与当前角色不匹配，请选用同一个 VRM 文件制作的动作。');
+  }
+  if ((trigger != null && trigger !== 'listening') || (end != null && end !== 'return'))
+    throw new Error('请使用播放结束后回正的倾听动作。');
   // three-vrm-animation recreates bone and expression tracks with linear interpolation.
   if (
     json.animations[0].samplers.some(

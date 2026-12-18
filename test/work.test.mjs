@@ -32,6 +32,10 @@ test('app-drawn character has deforming eyes, mouth and a listening posture', ()
 
 test('rejects damaged files and absent dependencies', async () => {
   await assert.rejects(loadWork({ body: new ArrayBuffer(24), format: 'vrm' }), /完整/);
+  const body = Uint32Array.from([0x46546c67, 2, 36, 200, 0x4e4f534a, 0, 4, 0x004e4942, 0]).buffer;
+  await assert.rejects(loadWork({ body, format: 'glb' }), /文件不完整/);
+  new DataView(body).setUint32(12, 4, true);
+  await assert.rejects(loadWork({ body, format: 'glb' }), /文件已损坏/);
 });
 
 const read = async (file) => new Uint8Array(await readFile(file)).buffer;
@@ -70,7 +74,11 @@ test(
     assert.equal(weight('aa'), 0);
     assert.equal(weight('blink'), 0);
     actor.dispose();
-    await assert.rejects(loadWork({ body, motion: body, format: 'vrm' }));
+    await assert.rejects(loadWork({ body, motion: body, format: 'vrm' }), /VRMA 1.0/);
+    const other = editJsonCopy(motion, (json) => {
+      json.asset.extras.bodySha256 = '0'.repeat(64);
+    });
+    await assert.rejects(loadWork({ body, motion: other, format: 'vrm' }), /角色不匹配/);
   },
 );
 

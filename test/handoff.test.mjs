@@ -130,6 +130,42 @@ function receiverTest(t, onRelease, work = { format: 'self', hasMotion: false })
   };
 }
 
+test('local playback shows the accepted motion and keeps that take if the next file fails', async (t) => {
+  let view;
+  const companion = new Companion({}, (next) => {
+    view = next;
+  });
+  t.after(() => companion.dispose());
+  const body = new File(['test body'], 'Harbor.vrm');
+  const stage = () => ({
+    actor: { notices: [], vrm: { meta: { metaVersion: '1' } } },
+    mount() {},
+    dispose: t.mock.fn(),
+  });
+  t.mock.method(Stage, 'prepare', async ({ motion }) => {
+    if (motion && new TextDecoder().decode(motion) === 'unrelated') throw new Error('动作与当前角色不匹配');
+    return stage();
+  });
+  await companion.preview([body]);
+  assert.equal(view.preview.name, body.name);
+  assert.equal(view.preview.motion, undefined);
+  await companion.preview([view.preview.vrm, new File(['slow'], 'slow.vrma')]);
+  const original = companion.stage;
+  await companion.preview([view.preview.vrm, new File(['unrelated'], 'other.vrma')]);
+  assert.match(view.error, /不匹配/);
+  assert.equal(view.preview.motion, 'slow.vrma');
+  assert.equal(companion.stage, original);
+  assert.equal(original.dispose.mock.callCount(), 0);
+  await companion.preview([view.preview.vrm, new File(['fast'], 'fast.vrma')]);
+  assert.equal(original.dispose.mock.callCount(), 1);
+  assert.equal(view.error, '');
+  assert.equal(view.preview.motion, 'fast.vrma');
+  assert.equal(view.preview.vrm, body);
+  assert.equal(view.display, undefined);
+  await companion.stop();
+  assert.equal(view.preview, undefined);
+});
+
 test('only an external release for the current display offers to dismiss the idle window', async (t) => {
   const r = receiverTest(t);
   await turn();

@@ -16,7 +16,7 @@ import type { Work } from './work.ts';
 
 export interface View {
   display?: Display;
-  preview?: string;
+  preview?: { name: string; motion?: string; vrm?: File };
   notes: string[];
   mouthNotice?: string;
   canSmile: boolean;
@@ -464,7 +464,7 @@ export class Companion {
     );
   }
 
-  #show(stage: Stage, display?: Display, preview?: string) {
+  #show(stage: Stage, display?: Display, preview?: View['preview']) {
     this.stage?.dispose();
     this.stage = stage;
     if (preview) {
@@ -494,7 +494,7 @@ export class Companion {
       if (files === 'self') {
         const cat = await Stage.prepare('self');
         if (load.signal.aborted) cat.dispose();
-        else this.#show(cat, undefined, '奶糖');
+        else this.#show(cat, undefined, { name: '奶糖' });
         return;
       }
       const bodies = files.filter((file) => /\.(vrm|glb)$/i.test(file.name));
@@ -513,7 +513,12 @@ export class Companion {
         format: /\.glb$/i.test(body.name) ? 'glb' : 'vrm',
       });
       if (load.signal.aborted) stage.dispose();
-      else this.#show(stage, undefined, body.name);
+      else
+        this.#show(stage, undefined, {
+          name: body.name,
+          motion: motions[0]?.name,
+          vrm: stage.actor.vrm?.meta.metaVersion === '1' ? body : undefined,
+        });
     } catch (reason) {
       if (!load.signal.aborted) this.report(reason);
     } finally {

@@ -196,7 +196,7 @@ header {
 }
 header h1,
 header b,
-.preview-bar b,
+.preview-title,
 .person span:nth-child(2) {
   min-width: 0;
   flex: 1;
@@ -315,9 +315,21 @@ header button:hover,
   gap: 7px;
   padding: 4px 7px;
 }
-.preview-bar b {
+.preview-title > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.preview-title b {
   font-size: 13px;
   font-weight: 560;
+}
+.preview-title small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.preview-bar .preview-change {
+  color: var(--accent);
 }
 .preview-panel {
   align-self: center;
@@ -385,7 +397,7 @@ header button:hover,
   color: var(--accent);
 }
 .picker header,
-.preview-bar b {
+.preview-title {
   -webkit-app-region: drag;
 }
 .picker header button {

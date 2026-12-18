@@ -70,6 +70,7 @@ function Panel({ view }: { view: View }) {
   const tray = useRef<HTMLElement>(null);
   const meter = useRef<HTMLProgressElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const motionFile = useRef<HTMLInputElement>(null);
   const voiceFile = useRef<HTMLInputElement>(null);
   const [upload, setUpload] = useState<{ file: File; displayId: string } | null>(null);
   const transcript = useRef<HTMLDivElement>(null);
@@ -563,8 +564,33 @@ function Panel({ view }: { view: View }) {
           <button onClick={() => run(companion.stop())} aria-label="返回选择伙伴" title="返回选择伙伴">
             <ArrowLeft />
           </button>
-          <b title={preview}>{preview}</b>
-          <small>预览</small>
+          <div className="preview-title">
+            <b title={preview.motion ?? preview.name}>{preview.motion ?? preview.name}</b>
+            <small>{preview.motion ? '预览 · ' + preview.name : '本地预览'}</small>
+          </div>
+          {preview.vrm && (
+            <>
+              <input
+                type="file"
+                ref={motionFile}
+                hidden
+                accept=".vrma"
+                aria-label="选择配套的 VRMA 动作"
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0];
+                  event.currentTarget.value = '';
+                  if (file && preview.vrm) run(companion.preview([preview.vrm, file]));
+                }}
+              />
+              <button
+                className="preview-change"
+                disabled={view.busy}
+                onClick={() => motionFile.current?.click()}
+              >
+                {preview.motion ? '换动作' : '加动作'}
+              </button>
+            </>
+          )}
           <button onClick={() => native.openControls(true)} aria-label="控制台" title="控制台">
             <Ellipsis />
           </button>
@@ -591,11 +617,11 @@ function Panel({ view }: { view: View }) {
               {view.hasMotion && (
                 <button onClick={() => companion.stage?.actor.play()}>
                   <Play />
-                  倾听
+                  {view.motionPlaying ? '重播' : '倾听'}
                 </button>
               )}
               {view.motionPlaying && (
-                <button aria-label="停止动作" onClick={() => companion.stage?.actor.stop()}>
+                <button aria-label="停止动作" title="停止动作" onClick={() => companion.stage?.actor.stop()}>
                   <Square />
                 </button>
               )}
@@ -605,7 +631,7 @@ function Panel({ view }: { view: View }) {
                   微笑
                 </button>
               )}
-              <button onClick={open}>
+              <button onClick={open} disabled={view.busy}>
                 <FileUp />
                 换作品
               </button>
