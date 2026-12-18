@@ -81,6 +81,11 @@ function accessDenied(error: unknown) {
 }
 const mediaWarning = '旧窗口的录音或通话未确认关闭，可能仍在计费。请在 Nimi Home 停止此应用。';
 const stopWarning = '旧窗口的停声回执未确认。系统确认可播放前，本窗口会保持安静';
+const pauseWarning = '尚未确认暂停自动播报。本窗口会保持安静。';
+interface PauseReport {
+  action: 'muted' | 'hidden';
+  retries: number;
+}
 interface StopReceipt {
   scope: NimiAppScope;
   displayId: string;
@@ -117,6 +122,8 @@ export class Companion {
   #lastActivation?: string;
   #recheck?: { grant: Display; retries: number };
   #draftWrites = new Map<string, Promise<void>>();
+  #quietWrites = new Map<string, Promise<void>>();
+  #pause?: PauseReport;
   #lastVisibility?: Promise<void>;
   #visibilityEpoch = 0;
   #awaitingRecall = false;
@@ -151,6 +158,7 @@ export class Companion {
     this.#retryStops = undefined;
     this.#recheck = undefined;
     this.#draftWrites = new Map();
+    this.#quietWrites = new Map();
     clearTimeout(this.#poller);
     this.#receiver = undefined;
     this.#connectionIssue = '';
@@ -266,7 +274,16 @@ export class Companion {
       )
         await this.#admit(next, scope, client, epoch);
       else if (current && sameGrant(next, current)) {
-        this.#speech(next, client);
+        if (epoch === this.#visibilityEpoch) this.#speech(next, client);
+        if (this.#pause && !this.#lastVisibility) {
+          if (this.#pause.retries >= maxRetries) {
+            if ((await this.#retire(scope, current.displayId)) && this.#owns(scope))
+              this.report('无法确认暂停自动播报，已停止显示。');
+          } else {
+            this.#pause.retries++;
+            void this.#visibility(this.#pause).catch(this.report);
+          }
+        }
       } else if (target) {
         this.#recheck = undefined;
         if (
@@ -423,7 +440,12 @@ export class Companion {
         window.avatarWindow.control('recall');
       }
       if (this.#view.visible) this.#watchAppearance();
-      if ((this.#view.visible || restoring) && !this.#awaitingRecall) await this.#visibility();
+      // The next poll reconciles any outstanding pause on the restored
+      // grant. Keep its heartbeat live while the earlier report settles.
+      if ((this.#view.visible || restoring) && !this.#awaitingRecall && !this.#pause) {
+        if (restoring && this.#lastVisibility) void this.#visibility().catch(this.report);
+        else await this.#visibility();
+      }
     } catch (error) {
       candidate?.dispose();
       if (!this.#owns(scope)) return;
@@ -539,11 +561,21 @@ export class Companion {
     }
   }
 
+  #allowAutoplay() {
+    return this.#view.visible && !this.#view.muted && !this.call && !this.#pause;
+  }
+
   #speech(display: Display, client: Receiver) {
     const signal = this.#lease?.signal;
     if (!signal) return;
-    const { visible, muted, display: previous } = this.#view;
-    const { changed, play } = this.#order.observe(display, visible && !muted && !this.call);
+    const previous = this.#view.display;
+    if (this.#quietWrites.has(display.agentHandle)) {
+      // Discard tickets observed while silencing. When resuming, wait
+      // for a fresh poll instead of consuming the first new reply.
+      if (!previous?.quiet) this.#order.observe(display, false);
+      return;
+    }
+    const { changed, play } = this.#order.observe(display, this.#allowAutoplay());
     this.#set({ display });
     if (display.quiet && !previous?.quiet && !this.call && !this.#audio.manual) this.#audio.stop();
     if (this.call || this.#audio.manual) return;
@@ -558,9 +590,7 @@ export class Companion {
           const actual = await this.#readDisplay(client, displayId);
           return (
             !signal.aborted &&
-            this.#view.visible &&
-            !this.#view.muted &&
-            !this.call &&
+            this.#allowAutoplay() &&
             sameGrant(actual, display) &&
             actual.voiceId === voiceId &&
             actual.voiceTurnRef === voiceTurnRef &&
@@ -600,9 +630,25 @@ export class Companion {
 
   async quiet(value: boolean) {
     const display = this.#view.display;
-    if (!display || !this.#receiver) return;
+    const receiver = this.#receiver;
+    if (!display || !receiver) return;
     if (value && !this.call && !this.#audio.manual) this.#audio.stop();
-    await this.#receiver.request({ action: 'quiet', agentHandle: display.agentHandle, quiet: value });
+    const { agentHandle } = display;
+    const writes = this.#quietWrites;
+    const send = (writes.get(agentHandle) ?? Promise.resolve()).then(async () => {
+      if (writes !== this.#quietWrites || this.#stopped) return;
+      const { quiet } = await receiver.request({ action: 'quiet', agentHandle, quiet: value });
+      const current = this.#view.display;
+      if (writes === this.#quietWrites && current?.agentHandle === agentHandle)
+        this.#set({ display: { ...current, quiet } });
+    });
+    const settled = send.catch(() => {});
+    writes.set(agentHandle, settled);
+    try {
+      await send;
+    } finally {
+      if (writes.get(agentHandle) === settled) writes.delete(agentHandle);
+    }
   }
 
   async mute(value: boolean) {
@@ -617,17 +663,37 @@ export class Companion {
     await this.#visibility();
   }
 
-  async #visibility() {
+  async #visibility(retry?: PauseReport) {
     const { display, visible, muted } = this.#view;
-    if (!display || !this.#receiver) return;
     const action = !visible ? 'hidden' : muted || this.call ? 'muted' : 'visible';
     const receiver = this.#receiver;
-    // Serialize visibility edges. A delayed hide must precede the following recall,
-    // and an already retired grant must never be reactivated.
+    if (!receiver || (!display && this.#view.opening !== 'recovering')) return;
+    // Only a confirmed pause cancels the old Runtime ticket. A quick
+    // unmute must neither play it locally nor bypass a failed report.
+    const pause = retry ?? (action !== 'visible' ? { action, retries: 0 } : undefined);
+    if (pause) this.#pause = pause;
+    if (!display) return;
     const lease = this.#lease;
     this.#visibilityEpoch++;
     const send = (this.#lastVisibility ?? Promise.resolve()).then(async () => {
-      if (!lease?.signal.aborted) await receiver.receive({ action, displayId: display.displayId });
+      if (!lease || lease.signal.aborted) return;
+      if (pause) {
+        try {
+          const result = await receiver.receive({ action: pause.action, displayId: display.displayId });
+          if (!sameGrant(result, display) || result.canPlay) throw new Error(pauseWarning);
+        } catch (error) {
+          if (this.#pause !== pause) return;
+          if (!temporary(error)) pause.retries = maxRetries;
+          throw new Error(pauseWarning);
+        }
+        if (lease.signal.aborted || this.#pause !== pause) return;
+        // A poll made before this acknowledgement can carry a revoked voice.
+        this.#pause = undefined;
+        this.#visibilityEpoch++;
+        if (this.#view.error === pauseWarning) this.dismiss();
+      }
+      if (action === 'visible' && !this.#pause)
+        await receiver.receive({ action, displayId: display.displayId });
     });
     const settled = send.catch(() => {});
     this.#lastVisibility = settled;
@@ -741,7 +807,10 @@ export class Companion {
 
   async #retire(scope?: NimiAppScope, displayId?: string, recheck = false) {
     this.#lease?.abort();
-    this.#lastVisibility = undefined;
+    if (!recheck) {
+      this.#pause = undefined;
+      this.#lastVisibility = undefined;
+    }
     this.#visibilityEpoch++;
     this.#awaitingRecall = false;
     this.#appearance?.abort();

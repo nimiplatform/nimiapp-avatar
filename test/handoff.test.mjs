@@ -42,6 +42,7 @@ function receiverTest(t, onRelease, work = { format: 'self', hasMotion: false })
     request: async (input) => {
       actions.push(input);
       quiet = input.quiet;
+      return { quiet };
     },
     receive: async (input) => {
       actions.push(input);
@@ -51,6 +52,8 @@ function receiverTest(t, onRelease, work = { format: 'self', hasMotion: false })
         return { ...current('released'), displayId: input.displayId };
       }
       if (input.action === 'poll' && input.displayId !== displayId) return current('prepare');
+      if (input.action === 'muted' || input.action === 'hidden')
+        return { ...current('active'), canPlay: false };
       return current('active');
     },
     snapshot: async () => ({ sequence: '8' }),
@@ -508,7 +511,7 @@ test('a ten-second limit includes waiting for the display and never opens a late
   await r.advance(3599);
   assert.equal(r.state().remainingSeconds, 1);
   await r.advance(1);
-  pause.resolve();
+  pause.resolve({ ...r.state().display, canPlay: false });
   await opening;
   await turn();
   assert.equal(r.realtime.open.mock.callCount(), 0);
@@ -1506,6 +1509,236 @@ const temporaryError = () =>
     reasonCode: 'runtime-service-unavailable',
     details: { retryable: true },
   });
+
+// Until the receiver reports suppression, Runtime can still complete the
+// old ticket. A visible edge alone does not invalidate it.
+async function pendingSpeech(t, action) {
+  const r = timedConversation(t);
+  await turn();
+  globalThis.AudioContext.prototype.decodeAudioData = async () => ({ duration: 3 });
+  const gate = Promise.withResolvers();
+  const rx = r.client.embodiment;
+  const { receive, request } = rx;
+  const reports = [];
+  const reads = [];
+  let id = 'previous';
+  let muted = false;
+  const pause = async () => {
+    reports.push(action);
+    if (reports.length === 1) await gate.promise;
+    id = '';
+    muted = true;
+  };
+  rx.request = async (input) => {
+    if (input.quiet) await pause();
+    else muted = false;
+    return request(input);
+  };
+  rx.receive = async (input) => {
+    if (input.action === action) await pause();
+    if (input.action === 'visible') {
+      reports.push('visible');
+      muted = false;
+    }
+    if (input.action === 'read') {
+      reads.push(input.voiceId);
+      if (!id || id !== input.voiceId || muted) throw Error('ticket expired');
+      return { ...r.state().display, voiceId: id, total: 1, data: Uint8Array.of(1) };
+    }
+    const next = await receive(input);
+    return { ...next, voiceId: id, voiceTurnRef: id, canPlay: !muted };
+  };
+  const change = (off) => {
+    if (action === 'quiet') return r.companion.quiet(off);
+    if (action === 'hidden') return r.companion.visible(!off);
+    return r.companion.mute(off);
+  };
+  const pending = change(true);
+  await turn();
+  const resume = action === 'quiet' ? undefined : change(false);
+  await turn();
+  return { ...r, gate, reports, reads, pending, resume, issueNext: () => (id = 'new') };
+}
+
+for (const action of ['muted', 'hidden', 'quiet']) {
+  test(`a stale poll completing after the ${action} receipt never asks for the revoked voice`, async (t) => {
+    const r = await pendingSpeech(t, action);
+    const late = Promise.withResolvers();
+    const rx = r.client.embodiment;
+    const receive = rx.receive;
+    rx.receive = async (input) => {
+      const snapshot = await receive(input);
+      if (input.action === 'poll') await late.promise;
+      return snapshot;
+    };
+    await r.poll();
+    r.gate.resolve();
+    await Promise.all([r.pending, r.resume]);
+    await turn();
+    late.resolve();
+    await turn();
+    assert.deepEqual(r.reads, []);
+    assert.equal(r.state().error, '');
+  });
+
+  test(`a delayed ${action} report immediately blocks an unobserved previous ticket`, async (t) => {
+    const r = await pendingSpeech(t, action);
+    await r.poll();
+    assert.equal(r.playbackStart.mock.callCount(), 0);
+    assert.deepEqual(r.reads, []);
+    assert.deepEqual(r.reports, [action]);
+    r.gate.resolve();
+    await Promise.all([r.pending, r.resume]);
+    await turn();
+    await r.poll();
+    assert.equal(r.playbackStart.mock.callCount(), 0);
+    if (action === 'quiet') await r.companion.quiet(false);
+    r.issueNext();
+    await r.poll();
+    await r.poll();
+    assert.deepEqual(r.reads, ['new']);
+    assert.equal(r.playbackStart.mock.callCount(), 1);
+  });
+}
+
+for (const action of ['muted', 'hidden']) {
+  test(`a temporary ${action} failure cannot be bypassed by a queued visible report`, async (t) => {
+    const r = await pendingSpeech(t, action);
+    r.gate.reject(temporaryError());
+    await Promise.allSettled([r.pending, r.resume]);
+    await turn();
+    await r.poll();
+    assert.equal(r.playbackStart.mock.callCount(), 0);
+    assert.deepEqual(r.reads, []);
+    assert.deepEqual(r.reports, [action, action, 'visible']);
+    r.issueNext();
+    await r.poll();
+    assert.equal(r.playbackStart.mock.callCount(), 1);
+  });
+}
+
+test('a refused quiet change never revives a ticket already observed while paused', async (t) => {
+  const r = await pendingSpeech(t, 'quiet');
+  await r.poll();
+  r.gate.reject(Error('preference unavailable'));
+  await assert.rejects(r.pending, /preference unavailable/);
+  await r.poll();
+  assert.equal(r.state().display.quiet, false);
+  assert.deepEqual(r.reads, []);
+  r.issueNext();
+  await r.poll();
+  assert.deepEqual(r.reads, ['new']);
+});
+
+test('a new ticket arriving before the unquiet receipt remains playable once confirmed', async (t) => {
+  const r = await pendingSpeech(t, 'quiet');
+  r.gate.resolve();
+  await r.pending;
+  await r.poll();
+  const receipt = Promise.withResolvers();
+  const rx = r.client.embodiment;
+  const request = rx.request;
+  rx.request = async (input) => {
+    const result = await request(input);
+    r.issueNext();
+    await receipt.promise;
+    return result;
+  };
+  const unquiet = r.companion.quiet(false);
+  await turn();
+  await r.poll();
+  assert.deepEqual(r.reads, []);
+  receipt.resolve();
+  await unquiet;
+  await r.poll();
+  await r.poll();
+  assert.deepEqual(r.reads, ['new']);
+  assert.equal(r.playbackStart.mock.callCount(), 1);
+});
+
+test('a permanent mute failure releases only the unconfirmed grant', async (t) => {
+  const r = await pendingSpeech(t, 'muted');
+  r.gate.reject(Error('not applied'));
+  await assert.rejects(r.pending, /暂停自动播报/);
+  await r.resume;
+  await r.poll();
+  assert.deepEqual(r.reads, []);
+  assert.deepEqual(r.reports, ['muted']);
+  assert.equal(r.state().display, undefined);
+  assert.deepEqual(r.actions.at(-1), { action: 'release', displayId: 'd1' });
+});
+
+test('a late hidden receipt cannot unmute or block the next display', async (t) => {
+  const r = await pendingSpeech(t, 'hidden');
+  r.switch();
+  r.successor.resolve(r.next);
+  await r.poll();
+  assert.equal(r.state().display.displayId, 'd2');
+  r.gate.reject(temporaryError());
+  await turn();
+  r.issueNext();
+  await r.poll();
+  assert.deepEqual(r.reads, ['new']);
+  assert.deepEqual(r.reports, ['hidden', 'visible']);
+  assert.equal(r.playbackStart.mock.callCount(), 1);
+  assert.equal(r.state().error, '');
+});
+
+test('an unconfirmed suppression survives a poll outage on the same grant', async (t) => {
+  const r = await pendingSpeech(t, 'muted');
+  const rx = r.client.embodiment;
+  const receive = rx.receive;
+  rx.receive = async (input) => {
+    if (input.action === 'poll') throw temporaryError();
+    return receive(input);
+  };
+  await r.poll();
+  assert.equal(r.state().opening, 'recovering');
+  rx.receive = receive;
+  await r.poll();
+  assert.equal(r.state().display.displayId, 'd1');
+  assert.equal(r.state().opening, undefined);
+  await r.poll();
+  assert.deepEqual(r.reports, ['muted']);
+  r.gate.reject(temporaryError());
+  await Promise.all([r.pending, r.resume]);
+  await r.poll();
+  assert.deepEqual(r.reports, ['muted', 'muted', 'visible']);
+  assert.deepEqual(r.reads, []);
+  r.issueNext();
+  await r.poll();
+  assert.deepEqual(r.reads, ['new']);
+});
+
+test('partner quiet does not block or interrupt an explicit reading', async (t) => {
+  const r = timedConversation(t);
+  const { conversation, embodiment } = r.client;
+  const { snapshot } = conversation;
+  const reply = {
+    turnId: 'turn',
+    messageId: 'manual',
+    role: 'assistant',
+    partial: false,
+    parts: [{ kind: 'text', text: '再听一次' }],
+  };
+  conversation.snapshot = async () => ({ ...(await snapshot()), messages: [reply] });
+  conversation.renderVoice = async () => ({ status: 'ready', artifactId: 'audio' });
+  conversation.readArtifact = async () => ({ bytes: Uint8Array.of(1) });
+  globalThis.AudioContext.prototype.decodeAudioData = async () => ({ duration: 3 });
+  await turn();
+  const gate = Promise.withResolvers();
+  const request = embodiment.request;
+  embodiment.request = (input) => gate.promise.then(() => request(input));
+  const quiet = r.companion.quiet(true);
+  await r.companion.read('manual');
+  assert.equal(r.playbackStart.mock.callCount(), 1);
+  gate.resolve();
+  await quiet;
+  await r.poll();
+  assert.equal(r.state().display.quiet, true);
+  assert.equal(r.state().reading, 'manual');
+  assert.equal(r.playbackStop.mock.callCount(), 0);
+});
 
 test('a hidden grant stays hidden through an outage, including the pending preview and recovery window', async (t) => {
   const r = receiverTest(t);
