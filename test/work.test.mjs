@@ -9,6 +9,10 @@ import { createCat } from '../src/cat.ts';
 
 test('app-drawn character has deforming eyes, mouth and a listening posture', () => {
   const actor = createCat();
+  assert.equal(actor.canSmile, true);
+  assert.equal(actor.mouthNotice, undefined);
+  const events = [];
+  actor.onMotionChange = (playing) => events.push(playing);
   const meshes = [];
   actor.root.traverse((node) => {
     if (node.isMesh) meshes.push(node);
@@ -20,6 +24,9 @@ test('app-drawn character has deforming eyes, mouth and a listening posture', ()
   actor.root.updateMatrixWorld();
   assert.ok(meshes.filter((mesh, index) => !mesh.matrixWorld.equals(rest[index])).length > 10);
   actor.stop();
+  actor.play();
+  actor.update(2);
+  assert.deepEqual(events, [true, false, true, false]);
   actor.dispose();
 });
 
@@ -132,10 +139,14 @@ for (const [label, path, smile, blink, opening] of [
       t.after(() => actor.dispose());
       const { check, lip, localLip } = face(actor.vrm);
       const happy = actor.vrm.expressionManager.getExpression('happy');
+      const canSmile = [];
+      actor.onMotionChange = () => canSmile.push(actor.canSmile);
+      assert.equal(actor.canSmile, true);
       const full = happy.binds[0];
       const mesh = full.primitives[0];
       const restingLip = localLip();
       actor.play();
+      assert.deepEqual(canSmile, [false]);
       actor.update(1.6);
       check(smile, 0.5 * (1 - smile), 0);
       const author = lip();
@@ -193,6 +204,7 @@ for (const [label, path, smile, blink, opening] of [
       actor.update(1.6, 0.6);
       actor.update(2.1, 0.9);
       assert.equal(actor.playing, false);
+      assert.equal(canSmile.at(-1), true);
       assert.ok(happy.binds[0] === full);
       check(0, 0.9, 0);
       actor.update(0);
@@ -293,6 +305,8 @@ test(
     const actor = await loadWork({ format: 'glb', body: await read(process.env.AVATAR_MOUTH_GLB) });
     t.after(() => actor.dispose());
     assert.deepEqual(actor.notices, []);
+    assert.equal(actor.mouthNotice, undefined);
+    assert.equal(actor.canSmile, false);
     const parts = [];
     actor.root.traverse((mesh) => {
       if (mesh.morphTargetDictionary?.jawOpen != null || mesh.morphTargetDictionary?.mouthClose != null)
@@ -314,5 +328,50 @@ test(
       actor.update(0);
       assert.deepEqual(parts.map(coordinates), before);
     }
+  },
+);
+
+test(
+  'preview smile follows the actual VRM expression binding including binary controls',
+  { skip: !AVATAR_VRM },
+  async (t) => {
+    const source = await read(AVATAR_VRM);
+    for (const bound of [false, true]) {
+      const body = editJsonCopy(source, (json) => {
+        const happy = json.extensions.VRMC_vrm.expressions.preset.happy;
+        happy.isBinary = true;
+        if (!bound) happy.morphTargetBinds[0].weight = 0;
+      });
+      const actor = await loadWork({ body, format: 'vrm' });
+      t.after(() => actor.dispose());
+      assert.equal(actor.canSmile, bound);
+      assert.equal(actor.clip, undefined);
+      actor.setEmotion('happy');
+      actor.update(0);
+      const bind = actor.vrm.expressionManager.getExpression('happy').binds[0];
+      assert.equal(bind.primitives[0].morphTargetInfluences[bind.index], bound ? 1 : 0);
+    }
+  },
+);
+
+test(
+  'empty VRM morph targets cannot advertise a smile or a speech mouth',
+  { skip: !AVATAR_VRM },
+  async (t) => {
+    const body = editJsonCopy(await read(AVATAR_VRM), (json) => {
+      for (const key of ['happy', 'aa']) {
+        const { node, index } = json.extensions.VRMC_vrm.expressions.preset[key].morphTargetBinds[0];
+        for (const primitive of json.meshes[json.nodes[node].mesh].primitives) {
+          const accessor = json.accessors[primitive.targets[index].POSITION];
+          delete accessor.bufferView;
+          delete accessor.byteOffset;
+          delete accessor.sparse;
+        }
+      }
+    });
+    const actor = await loadWork({ body, format: 'vrm' });
+    t.after(() => actor.dispose());
+    assert.equal(actor.canSmile, false);
+    assert.match(actor.mouthNotice, /嘴型/);
   },
 );

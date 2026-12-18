@@ -152,9 +152,8 @@ function Panel({ view }: { view: View }) {
       打开本地作品
     </button>
   );
-  const motion = (
+  const motion = view.hasMotion && (
     <button
-      disabled={!view.hasMotion}
       onClick={() => {
         setMore(false);
         companion.stage?.actor.play();
@@ -283,9 +282,7 @@ function Panel({ view }: { view: View }) {
               </button>
             </>
           )}
-          {view.notes.map((note) => (
-            <small key={note}>{note}</small>
-          ))}
+          {display && view.notes.map((note) => <small key={note}>{note}</small>)}
           {active && (
             <button onClick={() => run(companion.stop())}>
               <Square />
@@ -338,25 +335,32 @@ function Panel({ view }: { view: View }) {
           <div data-panel className="glass panel">
             <div className="row">
               {motion}
-              <button aria-label="停止动作" onClick={() => companion.stage?.actor.stop()}>
-                <Square />
-              </button>
-              <button
-                aria-label="微笑"
-                aria-pressed={smile}
-                onClick={() => {
-                  companion.stage?.actor.setEmotion(smile ? '' : 'happy');
-                  setSmile(!smile);
-                }}
-              >
-                <Smile />
-              </button>
+              {view.hasMotion && view.motionPlaying && (
+                <button aria-label="停止动作" onClick={() => companion.stage?.actor.stop()}>
+                  <Square />
+                </button>
+              )}
+              {view.canSmile && (
+                <button
+                  aria-label="微笑"
+                  aria-pressed={smile}
+                  onClick={() => {
+                    companion.stage?.actor.setEmotion(smile ? '' : 'happy');
+                    setSmile(!smile);
+                  }}
+                >
+                  <Smile />
+                </button>
+              )}
               <button onClick={open}>
                 <FileUp />
                 换作品
               </button>
             </div>
-            <small>{view.notes.join(' · ') || '拖动身体移动窗口，点击角色播放动作。'}</small>
+            <small>
+              {[view.mouthNotice, ...view.notes].filter(Boolean).join(' ') ||
+                (view.hasMotion ? '拖动身体移动窗口，点击角色播放动作。' : '拖动身体移动窗口。')}
+            </small>
           </div>
         )}
         {display && view.visible && (
@@ -405,7 +409,7 @@ function Panel({ view }: { view: View }) {
               </div>
             )}
             <div className="glass panel" data-panel>
-              {display.format === 'glb' && <small>二维动作已烘焙，口型不跟随实时语音。</small>}
+              {view.mouthNotice && <small>{view.mouthNotice}</small>}
               <input
                 type="file"
                 hidden

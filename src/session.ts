@@ -18,6 +18,9 @@ export interface View {
   display?: Display;
   preview?: string;
   notes: string[];
+  mouthNotice?: string;
+  canSmile: boolean;
+  motionPlaying: boolean;
   error: string;
   busy: boolean;
   visible: boolean;
@@ -33,6 +36,8 @@ export interface View {
 
 export const emptyView: View = {
   notes: [],
+  canSmile: false,
+  motionPlaying: false,
   error: '',
   busy: false,
   visible: true,
@@ -423,12 +428,20 @@ export class Companion {
   #show(stage: Stage, display?: Display, preview?: string) {
     this.stage?.dispose();
     this.stage = stage;
+    if (preview) {
+      stage.actor.onMotionChange = (motionPlaying) => {
+        if (stage === this.stage) this.#set({ motionPlaying, canSmile: stage.actor.canSmile });
+      };
+    }
     stage.mount(this.#target, this.#audio.mouth);
     if (!this.#view.visible) stage.pause();
     this.#set({
       display,
       preview,
       notes: stage.actor.notices,
+      mouthNotice: stage.actor.mouthNotice,
+      canSmile: stage.actor.canSmile,
+      motionPlaying: stage.actor.playing,
       hasMotion: Boolean(stage.actor.clip || stage.actor.onListen),
     });
   }

@@ -70,14 +70,25 @@ function loader() {
 }
 
 function boundExpression(vrm: VRM, key: string) {
-  return vrm.expressionManager
-    ?.getExpression(key)
-    ?.binds.some(
-      (bind) =>
-        !(bind instanceof VRMExpressionMorphTargetBind) ||
-        (bind.weight > 0 &&
-          bind.primitives.some((primitive) => primitive.morphTargetInfluences?.[bind.index] != null)),
-    );
+  return vrm.expressionManager?.getExpression(key)?.binds.some((bind) => {
+    if (!(bind instanceof VRMExpressionMorphTargetBind)) return true;
+    if (!(bind.weight > 0)) return false;
+    return bind.primitives.some(({ geometry, morphTargetInfluences }) => {
+      const target = geometry.morphAttributes.position?.[bind.index];
+      const base = geometry.attributes.position;
+      if (
+        morphTargetInfluences?.[bind.index] == null ||
+        !target ||
+        target === base ||
+        target.count !== base.count
+      )
+        return false;
+      for (let i = 0; i < target.count; i++) {
+        if (target.getX(i) || target.getY(i) || target.getZ(i)) return true;
+      }
+      return false;
+    });
+  });
 }
 
 async function listeningClip(bytes: ArrayBuffer, body: ArrayBuffer, vrm: VRM) {
@@ -212,13 +223,16 @@ const rests: Record<string, number> = {
 
 export class Performer {
   onListen?: () => void;
-  onFrame?: (delta: number, mouth: number, emotion: string) => void;
+  onFrame?: (delta: number, mouth: number, emotion: string) => boolean;
+  onMotionChange?: (playing: boolean) => void;
   readonly root: Group;
   readonly bounds: Box3;
   readonly vrm?: VRM;
   readonly clip?: AnimationClip;
   readonly mixer: AnimationMixer;
   readonly notices: string[] = [];
+  readonly mouthNotice?: string;
+  readonly #boundSmile: boolean;
   #elapsed = 0;
   #playing = false;
   #posture = '';
@@ -248,7 +262,7 @@ export class Performer {
     });
     const manager = vrm?.expressionManager;
     const vowel = manager?.getExpression('aa');
-    if (vrm && (!vowel || !boundExpression(vrm, 'aa'))) this.notices.push('身体不支持语音嘴型');
+    if (vrm && (!vowel || !boundExpression(vrm, 'aa'))) this.mouthNotice = '身体不支持语音嘴型。';
     else if (vowel) {
       for (const key of emotions) {
         const expression = manager?.getExpression(key);
@@ -258,14 +272,25 @@ export class Performer {
         else this.#suppressed.add(key);
       }
     }
-    if (vrm && !boundExpression(vrm, 'happy')) this.notices.push('身体未绑定笑容');
-    if (!vrm && clip && !mouth) this.notices.push('二维作品没有可用的独立嘴型，播放时会保留原动作');
+    this.#boundSmile = Boolean(vrm && boundExpression(vrm, 'happy'));
+    if (vrm && !this.#boundSmile) this.notices.push('身体未绑定笑容');
+    if (!vrm && clip && !mouth) this.mouthNotice = '此作品的嘴型按原动作播放，不跟随语音。';
     for (const key of [...emotions, ...(manager?.mouthExpressionNames ?? [])]) {
       if (clip?.tracks.some((track) => track.name === manager?.getExpressionTrackName(key)))
         this.#authoredExpressions.add(key);
     }
   }
 
+  get canSmile() {
+    return (
+      !!this.onFrame || (this.#boundSmile && !(this.#playing && this.#authoredExpressions.has('happy')))
+    );
+  }
+  #setPlaying(value: boolean) {
+    if (this.#playing === value) return;
+    this.#playing = value;
+    this.onMotionChange?.(value);
+  }
   get playing() {
     return this.#playing;
   }
@@ -278,17 +303,18 @@ export class Performer {
   play() {
     if (!this.clip) {
       this.onListen?.();
+      if (this.onListen) this.#setPlaying(true);
       return;
     }
     this.stop();
-    this.#playing = true;
+    this.#setPlaying(true);
     this.mixer.clipAction(this.clip).reset().setLoop(LoopOnce, 1).play();
   }
 
   stop() {
     this.#mouth?.restore();
     this.mixer.stopAllAction();
-    this.#playing = false;
+    this.#setPlaying(false);
     this.#restore.clear();
     this.#elapsed = 0;
     this.vrm?.lookAt?.reset();
@@ -309,14 +335,14 @@ export class Performer {
       this.mixer.update(delta);
       if (!this.mixer.clipAction(this.clip).isRunning()) {
         this.mixer.stopAllAction();
-        this.#playing = false;
+        this.#setPlaying(false);
         this.#elapsed = 0;
       }
     }
     const vrm = this.vrm;
     if (!vrm) {
       if (mouth !== undefined) this.#mouth?.apply(mouth);
-      this.onFrame?.(delta, mouth ?? 0, this.#emotion);
+      if (this.onFrame) this.#setPlaying(this.onFrame(delta, mouth ?? 0, this.#emotion));
       return;
     }
     if (!this.#playing) {
@@ -339,7 +365,7 @@ export class Performer {
         const expression = manager.getExpression(key);
         if (!expression) continue;
         if (authored) this.#restore.set(key, expression.weight);
-        let weight = authored ? expression.weight : selected ? 0.46 : 0;
+        let weight = authored ? expression.weight : selected ? (expression.isBinary ? 1 : 0.46) : 0;
         if (conflict && weight) {
           const note =
             key === 'happy' ? '笑容与嘴型无法分开，语音期间会暂停笑容' : '语音期间会暂停与嘴型冲突的表情';

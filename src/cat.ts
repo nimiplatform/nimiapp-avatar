@@ -118,6 +118,7 @@ export function createCat() {
     mouth.scale.y = 0.014 + 0.07 * open;
     mouth.scale.x = emotion === 'happy' ? 0.093 : 0.063;
     for (const eye of eyes) eye.scale.y = Math.max(0.09, Math.min(1, Math.abs((time % 4.5) - 3.8) * 10));
+    return listening > 0;
   };
   return actor;
 }

@@ -105,7 +105,8 @@ test('voice controls independent jaw shapes in motion, in a pause, and while idl
   check(0, 0, 0.05);
   actor.update(0, 0.85);
   check(0, 0, 0.85);
-  assert.deepEqual(actor.notices, []);
+  assert.equal(actor.mouthNotice, undefined);
+  assert.equal(actor.canSmile, false);
   actor.update(0);
   check(0, 0, 0.2, 0.4);
   actor.play();
@@ -135,7 +136,8 @@ test('voice controls independent jaw shapes in motion, in a pause, and while idl
 test('speech releases the lip line early but hands both shapes back together', async (t) => {
   const actor = await loadWork(work({ second: 'mouthClose' }));
   t.after(() => actor.dispose());
-  assert.deepEqual(actor.notices, []);
+  assert.equal(actor.mouthNotice, undefined);
+  assert.equal(actor.canSmile, false);
   actor.play();
   actor.update(0.75);
   for (const [sample, jaw, line] of [
@@ -170,7 +172,7 @@ test('an ambiguous or inert jaw does not partially drive the face', async (t) =>
   ]) {
     const actor = await loadWork(work(options));
     t.after(() => actor.dispose());
-    assert.match(actor.notices.join(''), /嘴型/);
+    assert.match(actor.mouthNotice, /嘴型/);
     actor.play();
     actor.update(0.75);
     const original = vertex(actor, 1);
