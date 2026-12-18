@@ -104,6 +104,9 @@ export class Companion {
   #appearance?: AbortController;
   #order = new SpeechOrder();
   #audio = new VoiceOutput((playing) => this.#set(playing ? { playing } : { playing, reading: undefined }));
+  get scope() {
+    return this.#scope;
+  }
   get progress() {
     return this.#audio.progress;
   }
@@ -114,7 +117,9 @@ export class Companion {
   #lastActivation?: string;
   #recheck?: { displayId: string; retries: number };
   #draftWrites = new Map<string, Promise<void>>();
-  #lastVisibility = Promise.resolve();
+  #lastVisibility?: Promise<void>;
+  #visibilityEpoch = 0;
+  #awaitingRecall = false;
   #stopped = false;
   #connectionIssue = '';
   #recordingError = false;
@@ -201,6 +206,39 @@ export class Companion {
     }
   }
 
+  // A voice recheck can see the same level-triggered recall as the regular
+  // poll. Neither may reopen a window after a newer visibility decision.
+  async #readDisplay(client: Receiver, displayId?: string) {
+    const lease = this.#lease;
+    const epoch = this.#visibilityEpoch;
+    const outstanding = this.#awaitingRecall;
+    const reporting = !!this.#lastVisibility;
+    const result = await client.receive({ action: 'poll', ...(displayId ? { displayId } : {}) });
+    const current = this.#view.display;
+    if (
+      current &&
+      displayId === current.displayId &&
+      sameGrant(result, current) &&
+      lease &&
+      !lease.signal.aborted &&
+      lease === this.#lease &&
+      client === this.#receiver &&
+      !this.#stopped &&
+      !this.#view.busy &&
+      !reporting &&
+      epoch === this.#visibilityEpoch
+    ) {
+      if (result.recall && !this.#awaitingRecall) {
+        this.#awaitingRecall = true;
+        window.avatarWindow.control('recall');
+      } else if (!result.recall && outstanding) {
+        // Runtime expired or cancelled the request before the window replied.
+        this.#awaitingRecall = false;
+      }
+    }
+    return result;
+  }
+
   async #poll(scope: NimiAppScope, client: Receiver) {
     try {
       if (this.#release) await this.#release;
@@ -211,10 +249,7 @@ export class Companion {
       const current = this.#view.display;
       const recovering = this.#recheck;
       const target = current?.displayId ?? recovering?.displayId;
-      const next = await client.receive({
-        action: 'poll',
-        ...(target ? { displayId: target } : {}),
-      });
+      const next = await this.#readDisplay(client, target);
       if (
         !this.#owns(scope) ||
         current !== this.#view.display ||
@@ -229,12 +264,7 @@ export class Companion {
         (next.state === 'active' && !current && (!target || next.displayId === target))
       )
         await this.#admit(next, scope, client);
-      else if (
-        next.state === 'active' &&
-        current &&
-        next.displayId === current.displayId &&
-        next.revision === current.revision
-      ) {
+      else if (current && sameGrant(next, current)) {
         this.#speech(next, client);
       } else if (target) {
         this.#recheck = undefined;
@@ -498,13 +528,13 @@ export class Companion {
         false,
         () => material(client, display, 'voice', signal),
         async () => {
-          const actual = await client.receive({ action: 'poll', displayId });
+          const actual = await this.#readDisplay(client, displayId);
           return (
             !signal.aborted &&
             this.#view.visible &&
             !this.#view.muted &&
             !this.call &&
-            actual.displayId === displayId &&
+            sameGrant(actual, display) &&
             actual.voiceId === voiceId &&
             actual.voiceTurnRef === voiceTurnRef &&
             eligible(actual)
@@ -568,15 +598,31 @@ export class Companion {
     // Serialize visibility edges. A delayed hide must precede the following recall,
     // and an already retired grant must never be reactivated.
     const lease = this.#lease;
-    const send = this.#lastVisibility.then(async () => {
+    this.#visibilityEpoch++;
+    const send = (this.#lastVisibility ?? Promise.resolve()).then(async () => {
       if (!lease?.signal.aborted) await receiver.receive({ action, displayId: display.displayId });
     });
-    this.#lastVisibility = send.catch(() => {});
-    await send;
+    const settled = send.catch(() => {});
+    this.#lastVisibility = settled;
+    try {
+      await send;
+    } catch (error) {
+      if (!lease?.signal.aborted) throw error;
+    } finally {
+      if (this.#lastVisibility === settled) this.#lastVisibility = undefined;
+    }
   }
 
   visible = (visible: boolean) => {
-    if (visible === this.#view.visible || this.#stopped) return;
+    if (this.#stopped) return;
+    const recall = this.#awaitingRecall;
+    this.#awaitingRecall = false;
+    if (visible === this.#view.visible) {
+      // showInactive may report an unchanged native state, including
+      // "still hidden" while the device is locked. Do not restart media.
+      if (recall) void this.#visibility().catch(this.report);
+      return;
+    }
     this.#set({ visible });
     if (!visible) {
       this.stage?.pause();
@@ -667,7 +713,9 @@ export class Companion {
 
   async #retire(scope?: NimiAppScope, displayId?: string, recheck = false) {
     this.#lease?.abort();
-    this.#lastVisibility = Promise.resolve();
+    this.#lastVisibility = undefined;
+    this.#visibilityEpoch++;
+    this.#awaitingRecall = false;
     this.#appearance?.abort();
     this.#audio.stop();
     this.chat?.close();

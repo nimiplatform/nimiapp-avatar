@@ -148,7 +148,10 @@ export function attachPanel(panel: BrowserWindow, trusted: (url: string) => bool
         panel.hide();
         break;
       case 'recall':
-        if (suspended || locked) return;
+        if (suspended || locked) {
+          publish();
+          return;
+        }
         fit();
         if (panel.isMinimized()) panel.restore();
         panel.showInactive();

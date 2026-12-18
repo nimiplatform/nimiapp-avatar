@@ -2342,3 +2342,201 @@ test('a transcript recovered alongside a newer draft keeps its owner and only th
   assert.deepEqual(r.submitted[0].arguments[0].parts, [{ kind: 'text', text: '转写内容' }]);
   assert.equal(r.submitted.length, 1);
 });
+
+for (const muted of [false, true]) {
+  test(
+    'in-place recall waits for real visibility and keeps the original chat' + (muted ? ' muted' : ''),
+    async (t) => {
+      const r = receiverTest(t);
+      await turn();
+      const { companion } = r,
+        chat = companion.chat;
+      chat.edit('原草稿');
+      if (muted) await companion.mute(true);
+      companion.visible(false);
+      await turn();
+      const receive = r.client.embodiment.receive;
+      let wanted = true;
+      r.client.embodiment.receive = async (input) => {
+        const result = await receive(input);
+        if (input.action === 'visible' || input.action === 'muted') wanted = false;
+        return { ...result, recall: wanted && input.action === 'poll' };
+      };
+      const offset = r.actions.length;
+      await r.poll();
+      await r.poll();
+      assert.deepEqual(
+        r.actions.slice(offset).map((e) => e.action),
+        ['poll', 'recall', 'poll'],
+      );
+      assert.equal(r.state().visible, false);
+      companion.visible(true);
+      companion.visible(true);
+      await turn();
+      await r.poll();
+      assert.deepEqual(
+        r.actions.slice(offset).map((e) => e.action),
+        ['poll', 'recall', 'poll', muted ? 'muted' : 'visible', 'poll'],
+      );
+      assert.equal(companion.chat, chat);
+      assert.equal(r.state().chat.text, '原草稿');
+      assert.equal(r.state().display.displayId, 'd1');
+      assert.equal(r.prepare.mock.callCount(), 1);
+      assert.equal(r.first.resume.mock.callCount(), 1);
+      assert.equal(r.first.dispose.mock.callCount(), 0);
+    },
+  );
+}
+
+test('an already visible recall reports once without restarting media or the current activity', async (t) => {
+  const r = timedConversation(t);
+  await turn();
+  const old = r.state().display;
+  const receive = r.client.embodiment.receive;
+  const voice = { ...old, voiceId: 'one', voiceTurnRef: 'turn' };
+  globalThis.AudioContext.prototype.decodeAudioData = async () => ({ duration: 3 });
+  const gate = Promise.withResolvers();
+  let recall = false;
+  r.client.embodiment.receive = async (input) => {
+    if (input.action === 'poll') return { ...voice, recall };
+    if (input.action === 'read') return { ...voice, total: 1, data: Uint8Array.of(2) };
+    const next = await receive(input);
+    if (input.action === 'visible') {
+      await gate.promise;
+      recall = false;
+    }
+    return next;
+  };
+  await r.poll();
+  assert.equal(r.playbackStart.mock.callCount(), 1);
+  const offset = r.actions.length;
+  recall = true;
+  await r.poll();
+  assert.deepEqual(r.actions.slice(offset), [{ action: 'recall' }]);
+  r.companion.visible(true);
+  r.companion.visible(true);
+  await turn();
+  await r.poll();
+  gate.resolve();
+  await turn();
+  await r.poll();
+  assert.deepEqual(r.actions.slice(offset), [{ action: 'recall' }, { action: 'visible', displayId: 'd1' }]);
+  assert.equal(r.first.resume.mock.callCount(), 0);
+  assert.equal(r.playbackStart.mock.callCount(), 1);
+  assert.equal(r.playbackStop.mock.callCount(), 0);
+  assert.equal(r.prepare.mock.callCount(), 1);
+});
+
+test('a hidden native reply cancels recall and cannot be treated as a visible surface', async (t) => {
+  const r = receiverTest(t);
+  await turn();
+  r.companion.visible(false);
+  await turn();
+  const offset = r.actions.length;
+  const receive = r.client.embodiment.receive;
+  r.client.embodiment.receive = async (input) => ({
+    ...(await receive(input)),
+    recall: input.action === 'poll',
+  });
+  await r.poll();
+  r.companion.visible(false);
+  await turn();
+  assert.deepEqual(
+    r.actions.slice(offset).map((e) => e.action),
+    ['poll', 'recall', 'hidden'],
+  );
+  assert.equal(r.first.resume.mock.callCount(), 0);
+});
+
+test('voice validation may observe a recall but a stale poll cannot undo a newer hide', async (t) => {
+  const r = timedConversation(t);
+  await turn();
+  const voice = { ...r.state().display, voiceId: 'one', voiceTurnRef: 'turn' };
+  const receive = r.client.embodiment.receive;
+  const late = Promise.withResolvers();
+  globalThis.AudioContext.prototype.decodeAudioData = async () => ({ duration: 3 });
+  let polls = 0;
+  r.client.embodiment.receive = async (input) => {
+    if (input.action === 'poll') {
+      polls++;
+      if (polls === 3) return late.promise;
+      return { ...voice, recall: polls === 2 };
+    }
+    if (input.action === 'read') return { ...voice, total: 1, data: Uint8Array.of(2) };
+    return receive(input);
+  };
+  const offset = r.actions.length;
+  await r.poll();
+  assert.deepEqual(r.actions.slice(offset), [{ action: 'recall' }]);
+  r.companion.visible(true);
+  await turn();
+  assert.equal(r.playbackStart.mock.callCount(), 1);
+  await r.poll();
+  r.companion.visible(false);
+  await turn();
+  late.resolve({ ...voice, recall: true });
+  await turn();
+  assert.deepEqual(
+    r.actions.slice(offset).map((e) => e.action),
+    ['recall', 'visible', 'hidden'],
+  );
+  assert.equal(r.playbackStop.mock.callCount(), 1);
+  assert.equal(r.state().visible, false);
+});
+
+test('a stale recall for the wrong conversation cannot wake the panel', async (t) => {
+  const r = receiverTest(t);
+  await turn();
+  const original = r.state().display;
+  const receive = r.client.embodiment.receive;
+  const offset = r.actions.length;
+  r.client.embodiment.receive = async (input) =>
+    input.action === 'poll' ? { ...original, conversationAnchorId: 'other', recall: true } : receive(input);
+  await r.poll();
+  assert.equal(
+    r.actions.slice(offset).some((row) => row.action === 'recall'),
+    false,
+  );
+  assert.equal(r.state().display, undefined);
+});
+test('a recalled partner does not receive a previous voice ticket after being hidden', async (t) => {
+  const r = timedConversation(t);
+  await turn();
+  const voice = { ...r.state().display, voiceId: 'old', voiceTurnRef: 'turn' };
+  const receive = r.client.embodiment.receive;
+  let wanted = true;
+  r.client.embodiment.receive = async (input) => {
+    if (input.action === 'poll') return { ...voice, recall: wanted };
+    if (input.action === 'visible') wanted = false;
+    return receive(input);
+  };
+  r.companion.visible(false);
+  await turn();
+  await r.poll();
+  r.companion.visible(true);
+  await turn();
+  await r.poll();
+  assert.equal(r.playbackStart.mock.callCount(), 0);
+  assert.equal(
+    r.actions.some((row) => row.action === 'read' && row.material === 'voice'),
+    false,
+  );
+});
+
+test('a timed-out native recall does not swallow the next explicit request', async (t) => {
+  const r = receiverTest(t);
+  await turn();
+  const original = r.state().display;
+  const receive = r.client.embodiment.receive;
+  let wanted = true;
+  r.client.embodiment.receive = async (input) =>
+    input.action === 'poll' ? { ...original, recall: wanted } : receive(input);
+  const offset = r.actions.length;
+  await r.poll();
+  await r.poll();
+  wanted = false;
+  await r.poll();
+  wanted = true;
+  await r.poll();
+  assert.deepEqual(r.actions.slice(offset), [{ action: 'recall' }, { action: 'recall' }]);
+});

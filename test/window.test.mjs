@@ -156,7 +156,9 @@ test('wake and unlock are independent and neither restores a user-hidden window'
     powerMonitor.emit('suspend');
     assert.equal(ignored(), false);
     powerMonitor.emit(first);
+    const previous = messages.length;
     send('recall');
+    assert.equal(messages.length, previous + 1);
     assert.equal(messages.at(-1), false);
     send('pass');
     assert.equal(ignored(), false);
