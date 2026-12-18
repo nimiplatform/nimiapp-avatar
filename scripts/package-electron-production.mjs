@@ -154,13 +154,15 @@ try {
     prune: false,
     quiet: true,
     derefSymlinks: true,
-    // Packager derives the plist names from the fixed executable path.
-    // Keep that entry point but give the menu and Dock the product name before signing.
-    ...(MACOS_BUILD ? { afterCopyExtraResources: [async ({buildPath}) => {
-      const plist=path.join(buildPath,APP_EXECUTABLE_NAME+'.app','Contents','Info.plist');
-      for(const key of ['CFBundleName','CFBundleDisplayName']){
-        execFileSync('/usr/bin/plutil',['-replace',key,'-string',APP_PRODUCT_NAME,plist]);
-      }
+    // Electron derives its macOS Helper path from CFBundleName before the
+    // entry script runs. Only the display label may differ from the bundle.
+    ...(MACOS_BUILD ? { afterCopyExtraResources: [async ({ buildPath }) => {
+      const contents = path.join(buildPath, APP_EXECUTABLE_NAME + '.app', 'Contents');
+      const plist = path.join(contents, 'Info.plist');
+      execFileSync('/usr/bin/plutil', ['-replace', 'CFBundleDisplayName', '-string', APP_PRODUCT_NAME, plist]);
+      const name = execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleName', 'raw', plist], { encoding: 'utf8' }).trim();
+      const helper = name + ' Helper';
+      await realpath(path.join(contents, 'Frameworks', helper + '.app', 'Contents', 'MacOS', helper));
     }], osxSign: {
       identity: '-', identityValidation: false, preAutoEntitlements: false,
       preEmbedProvisioningProfile: false, strictVerify: true, continueOnError: false,
