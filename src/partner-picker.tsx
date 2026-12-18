@@ -119,21 +119,26 @@ export function PartnerPicker({
     setSelected(partner);
     try {
       const target = { agentHandle: partner.agentHandle, here: true } as const;
-      const result = await requestDesktopDisplay(scope.client.embodiment, target, (selection) => {
-        if (!current.current || scope.signal.aborted) return Promise.resolve(false);
-        if (
-          !selection.receiverRef ||
-          !selection.receivers.some((r) => r.receiverRef === selection.receiverRef)
-        ) {
-          setError('无法确认要显示的窗口，请重新选择。');
-          return Promise.resolve(false);
-        }
-        return new Promise<boolean>((decide) => {
-          const request = { partner, selection, decide };
-          decision.current = request;
-          setPrompt(request);
-        });
-      });
+      const result = await requestDesktopDisplay(
+        scope.client.embodiment,
+        target,
+        (selection) => {
+          if (!current.current || scope.signal.aborted) return Promise.resolve(false);
+          if (
+            !selection.receiverRef ||
+            !selection.receivers.some((r) => r.receiverRef === selection.receiverRef)
+          ) {
+            setError('无法确认要显示的窗口，请重新选择。');
+            return Promise.resolve(false);
+          }
+          return new Promise<boolean>((decide) => {
+            const request = { partner, selection, decide };
+            decision.current = request;
+            setPrompt(request);
+          });
+        },
+        { signal: scope.signal },
+      );
       if (!current.current || scope.signal.aborted) return;
       if (result.state === 'visible' || result.state === 'visible-awaiting-release') {
         if (!preview) cancel();
