@@ -1780,3 +1780,281 @@ test('the panel sees lost input immediately, keeps the draft and ignores retired
   assert.equal(r.state().chat.pending, null);
   await r.companion.input.cancel();
 });
+
+// Runtime returns a pending prepare first. With no pending work, only a
+// poll carrying the original display ID can recover its active relation.
+async function activationReceipt(t, mode = 'approved', setup = receiverTest) {
+  const r = setup(t);
+  await turn();
+  const old = r.state().display;
+  const request = { ...old, displayId: 'd2', state: 'prepare', revision: '6' };
+  const active = {
+    ...request,
+    state: 'active',
+    voiceId: 'earlier',
+    voiceTurnRef: 'turn-one',
+    canPlay: true,
+  };
+  const wire = [];
+  let prepared = true,
+    accepted = false;
+  const check = Promise.withResolvers();
+  const transport = r.client.embodiment;
+  transport.receive = async (input) => {
+    const { action, displayId } = input;
+    wire.push([action, displayId]);
+    if (action === 'activate') {
+      if (mode !== 'not-applied') {
+        prepared = false;
+        accepted = true;
+      }
+      throw temporaryError();
+    }
+    if (action === 'poll') {
+      if (displayId === 'd2' && wire.filter(([a]) => a === 'activate').length === 1) return check.promise;
+      if (prepared) return request;
+      if (displayId === 'd2' && accepted) return active;
+      if (displayId === 'd1' && !accepted) return old;
+      if (!displayId) return { state: 'idle', displayId: '' };
+      return { state: 'released', displayId };
+    }
+    if (action === 'reject') {
+      if (accepted) throw Error('already active');
+      prepared = false;
+    }
+    if (action === 'release' || action === 'reject') return { state: 'released', displayId };
+    return active;
+  };
+  r.switch();
+  r.successor.resolve(r.next);
+  await r.poll();
+  return { ...r, old, request, active, wire, check };
+}
+
+test('a lost activation receipt recovers only the exact approved work without a second activation or old voice', async (t) => {
+  const r = await activationReceipt(t, 'approved', timedConversation);
+  assert.deepEqual(r.wire, [
+    ['poll', 'd1'],
+    ['activate', 'd2'],
+    ['poll', 'd2'],
+  ]);
+  r.check.resolve(r.active);
+  await turn();
+  await r.poll();
+  assert.equal(r.state().display.displayId, 'd2');
+  assert.equal(r.next.mount.mock.callCount(), 1);
+  assert.equal(r.first.dispose.mock.callCount(), 1);
+  assert.equal(r.playbackStart.mock.callCount(), 0);
+  assert.deepEqual(r.wire, [
+    ['poll', 'd1'],
+    ['activate', 'd2'],
+    ['poll', 'd2'],
+    ['release', 'd1'],
+    ['visible', 'd2'],
+    ['poll', 'd2'],
+  ]);
+});
+
+test('a missing activation request rejects only the unapproved candidate and keeps the previous partner', async (t) => {
+  const r = await activationReceipt(t, 'not-applied');
+  r.check.resolve(r.request);
+  await turn();
+  await r.poll();
+  assert.equal(r.state().display.displayId, 'd1');
+  assert.equal(r.first.dispose.mock.callCount(), 0);
+  assert.equal(r.next.mount.mock.callCount(), 0);
+  assert.equal(r.next.dispose.mock.callCount(), 1);
+  assert.deepEqual(r.wire, [
+    ['poll', 'd1'],
+    ['activate', 'd2'],
+    ['poll', 'd2'],
+    ['reject', 'd2'],
+    ['poll', 'd1'],
+  ]);
+});
+
+for (const [field, value] of [
+  ['agentHandle', 'another'],
+  ['conversationAnchorId', 'other'],
+  ['displayId', 'd3'],
+  ['revision', '7'],
+  ['format', 'vrm'],
+  ['hasMotion', true],
+]) {
+  test(`an activation recovery cannot substitute a different ${field}`, async (t) => {
+    const r = await activationReceipt(t);
+    r.check.resolve({ ...r.active, [field]: value });
+    await turn();
+    assert.equal(r.next.mount.mock.callCount(), 0);
+    assert.equal(r.first.dispose.mock.callCount(), 0);
+    assert.equal(r.state().display.displayId, 'd1');
+    assert.deepEqual(r.wire.slice(-2), [
+      ['poll', 'd2'],
+      ['release', 'd2'],
+    ]);
+    assert.ok(r.wire.every(([action]) => action !== 'visible'));
+  });
+}
+
+test('a newer pending display cannot be activated or rejected by the lost-receipt check', async (t) => {
+  const r = await activationReceipt(t);
+  r.check.resolve({ ...r.request, displayId: 'd3', agentHandle: 'other' });
+  await turn();
+  assert.deepEqual(r.wire.slice(-2), [
+    ['poll', 'd2'],
+    ['release', 'd2'],
+  ]);
+  assert.equal(r.next.mount.mock.callCount(), 0);
+});
+
+test('scope revocation while recovering an activation forbids stale requests and late rendering', async (t) => {
+  const r = await activationReceipt(t);
+  r.lifetime.abort();
+  r.check.resolve(r.active);
+  await turn();
+  assert.equal(r.state().display, undefined);
+  assert.equal(r.next.mount.mock.callCount(), 0);
+  assert.equal(r.next.dispose.mock.callCount(), 1);
+  assert.deepEqual(r.wire, [
+    ['poll', 'd1'],
+    ['activate', 'd2'],
+    ['poll', 'd2'],
+  ]);
+});
+
+test('a cold receiver verifies an activation with a lost reply by its display ID before showing', async (t) => {
+  const r = receiverTest(t);
+  const receive = r.client.embodiment.receive;
+  let approved = false;
+  r.client.embodiment.receive = async (input) => {
+    if (input.action === 'activate') {
+      approved = true;
+      await receive(input);
+      throw Error('response lost');
+    }
+    if (approved && input.action === 'poll' && !input.displayId) return { state: 'idle' };
+    return receive(input);
+  };
+  await turn();
+  assert.equal(r.state().display?.displayId, 'd1');
+  assert.equal(r.prepare.mock.callCount(), 1);
+  assert.deepEqual(r.actions, [
+    { action: 'poll' },
+    { action: 'activate', displayId: 'd1' },
+    { action: 'poll', displayId: 'd1' },
+    { action: 'recall' },
+    { action: 'visible', displayId: 'd1' },
+  ]);
+});
+
+test('a manual stop while activation is being verified cannot show its late grant', async (t) => {
+  const r = await activationReceipt(t);
+  await r.companion.stop();
+  r.check.resolve(r.active);
+  await turn();
+  assert.equal(r.state().display, undefined);
+  assert.equal(r.next.mount.mock.callCount(), 0);
+  assert.equal(r.next.dispose.mock.callCount(), 1);
+  assert.deepEqual(r.wire.slice(-2), [
+    ['release', 'd1'],
+    ['release', 'd2'],
+  ]);
+});
+
+test('an unconfirmed activation silences the old voice before verification and never replays the candidate ticket', async (t) => {
+  const r = timedConversation(t);
+  await turn();
+  const old = { ...r.state().display, voiceId: 'old', voiceTurnRef: 'old-turn' };
+  const next = { ...old, displayId: 'd2', revision: '6', voiceId: 'new' };
+  const check = Promise.withResolvers();
+  const reads = [];
+  let prepare = false;
+  const calls = [];
+  globalThis.AudioContext.prototype.decodeAudioData = async () => ({ duration: 1 });
+  r.client.embodiment.receive = async (input) => {
+    calls.push(input.action);
+    if (input.action === 'poll' && input.displayId === 'd2') return check.promise;
+    if (input.action === 'poll') return prepare ? { ...next, state: 'prepare' } : old;
+    if (input.action === 'read') {
+      reads.push(input.voiceId);
+      return { ...old, total: 1, data: Uint8Array.of(3) };
+    }
+    if (input.action === 'activate') return { ...next, displayId: 'wrong' };
+    if (input.action === 'release') return { state: 'released', displayId: input.displayId };
+    return next;
+  };
+  await r.poll();
+  assert.equal(r.playbackStart.mock.callCount(), 1);
+  r.switch();
+  r.successor.resolve(r.next);
+  prepare = true;
+  await r.poll();
+  assert.equal(r.playbackStop.mock.callCount(), 1);
+  assert.equal(r.state().playing, false);
+  assert.equal(r.next.mount.mock.callCount(), 0);
+  check.resolve(next);
+  await turn();
+  await r.poll();
+  assert.deepEqual(reads, ['old']);
+  assert.equal(calls.filter((a) => a === 'activate').length, 1);
+  assert.equal(r.playbackStart.mock.callCount(), 1);
+  assert.equal(r.state().display?.displayId, 'd2');
+});
+
+test('loss of both replies abandons only the unshown work and preserves the old draft', async (t) => {
+  const r = await activationReceipt(t);
+  r.companion.chat.edit('只属于原伙伴');
+  r.check.reject(temporaryError());
+  await turn();
+  assert.deepEqual(r.wire.slice(-2), [
+    ['poll', 'd2'],
+    ['release', 'd2'],
+  ]);
+  assert.equal(r.next.mount.mock.callCount(), 0);
+  assert.match(r.state().error, /未能确认新的展示/);
+  assert.equal(r.state().chat.text, '只属于原伙伴');
+  assert.equal(r.state().display?.displayId, 'd1');
+});
+
+test('an explicit session rejection never reuses that authorization to query or show the work', async (t) => {
+  const r = receiverTest(t);
+  const receive = r.client.embodiment.receive;
+  r.client.embodiment.receive = async (input) => {
+    const reply = await receive(input);
+    if (input.action === 'activate')
+      throw Object.assign(Error('expired'), { reasonCode: 'local-app-session-revoked' });
+    return reply;
+  };
+  await turn();
+  assert.equal(r.first.mount.mock.callCount(), 0);
+  assert.deepEqual(r.actions, [{ action: 'poll' }, { action: 'activate', displayId: 'd1' }]);
+});
+
+test('a persistent prepare after an unconfirmed rejection cannot submit activate twice', async (t) => {
+  const r = await activationReceipt(t, 'not-applied');
+  const receive = r.client.embodiment.receive;
+  r.client.embodiment.receive = async (input) => {
+    if (input.action === 'reject') throw temporaryError();
+    return receive(input);
+  };
+  r.check.resolve(r.request);
+  await turn();
+  await r.poll();
+  await r.poll();
+  assert.equal(r.wire.filter(([action]) => action === 'activate').length, 1);
+  assert.equal(r.state().display?.displayId, 'd1');
+  assert.equal(r.next.mount.mock.callCount(), 0);
+});
+
+test('a revoked session during exact verification never triggers another command', async (t) => {
+  const r = await activationReceipt(t);
+  r.check.reject(Object.assign(Error('expired'), { reasonCode: 'LOCAL_APP_SESSION_REVOKED' }));
+  await turn();
+  assert.equal(r.next.mount.mock.callCount(), 0);
+  assert.equal(r.next.dispose.mock.callCount(), 1);
+  assert.deepEqual(r.wire, [
+    ['poll', 'd1'],
+    ['activate', 'd2'],
+    ['poll', 'd2'],
+  ]);
+});

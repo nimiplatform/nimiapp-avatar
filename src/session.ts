@@ -43,6 +43,20 @@ export const emptyView: View = {
   hasMotion: false,
 };
 
+function sameGrant(next: Display | undefined, request: Display): next is Display {
+  return (
+    next?.state === 'active' &&
+    next.displayId === request.displayId &&
+    !!next.agentHandle &&
+    next.agentHandle === request.agentHandle &&
+    !!next.conversationAnchorId &&
+    next.conversationAnchorId === request.conversationAnchorId &&
+    next.format === request.format &&
+    next.hasMotion === request.hasMotion &&
+    next.revision === request.revision
+  );
+}
+
 const maxRetries = 3;
 function temporary(error: unknown) {
   if (!error || typeof error !== 'object') return false;
@@ -54,10 +68,12 @@ function temporary(error: unknown) {
       : details && typeof details === 'object' && 'retryable' in details
         ? details.retryable
         : false;
-  if (retryable !== true) return false;
+  return retryable === true && !accessDenied(error);
+}
+function accessDenied(error: unknown) {
   const { reasonCode, code } = extractNimiErrorFields(error);
   const reason = (reasonCode || code || '').toUpperCase().replaceAll('-', '_');
-  return !isLocalAppConversationAccessDenied({ reasonCode: reason });
+  return isLocalAppConversationAccessDenied({ reasonCode: reason });
 }
 const mediaWarning = '旧窗口的录音或通话未确认关闭，可能仍在计费。请在 Nimi Home 停止此应用。';
 const stopWarning = '旧窗口的停声回执未确认。系统确认可播放前，本窗口会保持安静';
@@ -90,6 +106,7 @@ export class Companion {
   #release?: Promise<boolean>;
   #retryStops?: StopReceipt[];
   #stopIssue?: string;
+  #lastActivation?: string;
   #recheck?: { displayId: string; retries: number };
   #draftWrites = new Map<string, Promise<void>>();
   #lastVisibility = Promise.resolve();
@@ -119,6 +136,7 @@ export class Companion {
     if (this.#stopped || this.#scope === (scope ?? undefined)) return;
     const previous = this.#scope;
     this.#scope = scope ?? undefined;
+    this.#lastActivation = undefined;
     this.#stopIssue = undefined;
     this.#retryStops = undefined;
     this.#recheck = undefined;
@@ -253,6 +271,7 @@ export class Companion {
 
   async #admit(request: Display, scope: NimiAppScope, client: Receiver) {
     const { displayId } = request;
+    if (request.state === 'prepare' && this.#lastActivation === displayId) return;
     const old = this.#view.display?.displayId ?? this.#recheck?.displayId;
     this.#load?.abort();
     const preparation = new AbortController();
@@ -260,6 +279,7 @@ export class Companion {
     const { signal } = preparation;
     let candidate: Stage | undefined;
     let active = request.state === 'active';
+    let pending: 'reject' | 'release' = 'reject';
     this.#set({ busy: true, error: '' });
     try {
       if (request.format !== 'self' && request.format !== 'vrm' && request.format !== 'glb') {
@@ -281,21 +301,37 @@ export class Companion {
       signal.throwIfAborted();
       candidate = await Stage.prepare(work);
       signal.throwIfAborted();
-      const next = active ? request : await client.receive({ action: 'activate', displayId });
-      active = next.state === 'active' && next.displayId === displayId;
+      let next: Display | undefined;
+      if (active) next = request;
+      else {
+        this.#lastActivation = displayId;
+        pending = 'release';
+        try {
+          next = await client.receive({ action: 'activate', displayId });
+        } catch (error) {
+          if (!this.#owns(scope) || signal.aborted) throw error;
+          if (accessDenied(error)) throw error;
+        }
+        if (!sameGrant(next, request)) {
+          signal.throwIfAborted();
+          if (!this.#owns(scope)) throw new Error('本次展示授权已结束');
+          // Activation may have replaced the old display already. Silence
+          // it before reading the exact grant. Never send Activate twice.
+          this.#audio.stop();
+          const [check] = await Promise.all([
+            client.receive({ action: 'poll', displayId }),
+            this.call?.close(),
+            this.#view.recording === 'idle' ? undefined : this.input?.cancel(),
+          ]);
+          if (check.state === 'prepare' && check.displayId === displayId) pending = 'reject';
+          next = check;
+        }
+      }
       signal.throwIfAborted();
-      if (
-        !active ||
-        !next.agentHandle ||
-        !next.conversationAnchorId ||
-        next.revision !== request.revision ||
-        next.format !== request.format ||
-        next.hasMotion !== request.hasMotion ||
-        next.agentHandle !== request.agentHandle ||
-        next.conversationAnchorId !== request.conversationAnchorId
-      ) {
+      if (!this.#owns(scope) || !sameGrant(next, request)) {
         throw new Error('指定的伙伴或作品已不可用，请从 Home 重新选择');
       }
+      active = true;
       this.#recheck = undefined;
       await this.#retire(scope, old !== displayId ? old : undefined);
       signal.throwIfAborted();
@@ -349,6 +385,19 @@ export class Companion {
         const installed = this.#view.display?.displayId;
         await this.#retire(scope, installed ?? displayId);
         if (installed && installed !== displayId) await this.#confirmStop({ scope, displayId, retries: 0 });
+      } else if (pending === 'release') {
+        // Never mounted. Abandon only this candidate, even when the poll
+        // was pre-empted by a newer prepare for a different partner.
+        const denied = accessDenied(error);
+        if (!denied && !(await this.#confirmStop({ scope, displayId, retries: 0 }))) return;
+        if (!signal.aborted && this.#owns(scope)) {
+          this.report(
+            denied
+              ? '未获本次展示授权。请在 Nimi Home 重新选择。'
+              : '未能确认新的展示，本次切换已取消。请从 Nimi Home 重新选择。',
+          );
+        }
+        return;
       } else await client.receive({ action: 'reject', displayId }).catch(() => {});
       if (!signal.aborted && this.#owns(scope)) this.report(error);
     } finally {
