@@ -11,6 +11,7 @@ interface Caption {
   role: Message['role'] | 'outcome';
   text: string;
   label: string;
+  reading?: boolean;
 }
 
 function isReply(item: Message) {
@@ -33,11 +34,14 @@ export function captionLines(
   if (!projection) return [];
   const { messages, state, transientByTurn } = projection;
   const spoken =
+    !history &&
     playback &&
     messages.findLast(
       (item) =>
         item.role === 'assistant' &&
-        (playback.messageId ? item.messageId === playback.messageId : item.turnId === playback.turnId),
+        (playback.messageId
+          ? item.messageId === playback.messageId
+          : !!playback.turnId && item.turnId === playback.turnId),
     );
   const turnId = state.textTurnId;
   const delta = !spoken && turnId ? transientByTurn[turnId]?.text : '';
@@ -47,6 +51,7 @@ export function captionLines(
     const { partial, turn, textPending } = localAppConversationMessageState(projection, item);
     lines.push({
       key: item.messageId,
+      ...(item === spoken && { reading: true }),
       role: item.role,
       text: item.parts.map((part) => (part.kind === 'text' ? part.text : '[图片]')).join(''),
       label: partial ? partialLabel(turn, textPending) : '',

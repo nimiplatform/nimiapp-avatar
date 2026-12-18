@@ -289,7 +289,10 @@ small {
 .history {
   overflow: auto;
   user-select: text;
-  max-height: 18vh;
+}
+.latest {
+  line-height: 1.55;
+  max-height: round(down, 18vh, 1lh);
 }
 .history {
   max-height: 48vh;
@@ -299,7 +302,7 @@ small {
   margin-right: 6px;
   color: #7243bb;
 }
-.captions p + p {
+.history p + p {
   margin-top: 5px;
 }
 .captions .user b {

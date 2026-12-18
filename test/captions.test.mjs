@@ -86,7 +86,7 @@ test('committed text survives a later turn interruption and remains readable', (
   view = advance(view, '11', { type: 'state-changed', state: { textTurnId: null } });
   assert.equal(latestReadableId(view), completed.messageId);
   assert.deepEqual(captionLines(view, false, { messageId: completed.messageId }), [
-    { key: 'reply', role: 'assistant', text: '相同的文字', label: '' },
+    { key: 'reply', role: 'assistant', text: '相同的文字', label: '', reading: true },
   ]);
   assert.deepEqual(
     captionLines(view, true).map((row) => row.label),
@@ -107,4 +107,18 @@ test('failed, uncertain and live text are not presented as completed responses',
       ['assistant', '回复已中断'],
     ],
   );
+});
+
+test('only the exact playing reply gets reading focus and history remains independent', () => {
+  const view = recover('completed', [completed]);
+  const idle = captionLines(view, false);
+  for (const playback of [{ messageId: 'reply' }, { turnId: 'current' }]) {
+    const focused = captionLines(view, false, playback);
+    assert.deepEqual(focused, [{ ...idle.at(-1), reading: true }]);
+    assert.deepEqual(captionLines(view, true, playback), captionLines(view, true));
+  }
+  assert.deepEqual(captionLines(view, false, { messageId: 'other', turnId: 'current' }), idle);
+  assert.deepEqual(captionLines(view, false, {}), idle);
+  const live = advance(recover('active', [], 'current'), '9', { type: 'text-delta', delta: '未完' });
+  assert.deepEqual(captionLines(live, true, { turnId: 'previous' }), captionLines(live, true));
 });

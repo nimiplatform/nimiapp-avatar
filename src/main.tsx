@@ -114,13 +114,48 @@ function Panel({ view }: { view: View }) {
     setPortrait(false);
   }, [companion.stage]);
 
-  // Both views open at the newest line. Only compact captions follow
-  // subsequent events, so reading older messages keeps the scroll position.
-  const compactProjection = history ? undefined : projection;
+  // A focused reply opens at its first sentence. History only moves when
+  // opened. Progress ticks and unrelated projection updates move neither.
+  const compact = history ? undefined : lines.at(-1);
+  const reading = compact?.reading ? compact.key : undefined;
+  const firstKey = history ? undefined : lines[0]?.key;
+  const bookmark = useRef<{ line: Element; offset: number } | null>(null);
+  const followLatest = useRef(true);
+  const rememberReading = () => {
+    const pane = transcript.current;
+    if (history || !pane?.firstElementChild) return;
+    if (!reading) {
+      followLatest.current = pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 1;
+    } else if (pane.scrollTop > 0 || bookmark.current)
+      bookmark.current = { line: pane.firstElementChild, offset: pane.scrollTop };
+  };
   useLayoutEffect(() => {
     const pane = transcript.current;
-    if (pane) pane.scrollTop = pane.scrollHeight;
-  }, [showTranscript, display?.displayId, history, compactProjection]);
+    const saved = bookmark.current;
+    bookmark.current = null;
+    if (!pane) return;
+    if (reading) {
+      pane.scrollTop = 0;
+      return;
+    }
+    if (!history && saved && pane.lastElementChild === saved.line) {
+      // The user's message was inserted above the same reply. Account for
+      // the actual line wrapping and any scroll anchoring by the browser.
+      pane.scrollTop +=
+        saved.line.getBoundingClientRect().top - pane.getBoundingClientRect().top + saved.offset;
+    } else pane.scrollTop = pane.scrollHeight;
+    if (history) return;
+
+    // Width, font metrics and streaming text can change wrapping without a
+    // new message. Keep the tail visible only if the reader stayed there.
+    rememberReading();
+    const resize = new ResizeObserver(() => {
+      if (followLatest.current) pane.scrollTop = pane.scrollHeight;
+    });
+    resize.observe(pane);
+    for (const line of pane.children) resize.observe(line);
+    return () => resize.disconnect();
+  }, [showTranscript, display?.displayId, history, reading, firstKey, compact?.key]);
 
   useEffect(() => {
     if (!view.playing || call) return;
@@ -367,7 +402,13 @@ function Panel({ view }: { view: View }) {
           <>
             {showTranscript && (
               <div data-panel className="glass captions">
-                <div ref={transcript} className={history ? 'history' : 'latest'} aria-live="polite">
+                <div
+                  key={display.displayId}
+                  ref={transcript}
+                  onScroll={rememberReading}
+                  className={history ? 'history' : 'latest'}
+                  aria-live="polite"
+                >
                   {lines.map((line) => (
                     <p key={line.key} className={line.role}>
                       {line.role !== 'outcome' && (
