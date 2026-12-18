@@ -10,6 +10,7 @@ import {
 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
+  VRMExpressionMorphTargetBind,
   VRMLoaderPlugin,
   VRMUtils,
   VRMLookAtBoneApplier,
@@ -66,6 +67,17 @@ function loader() {
   return new GLTFLoader(manager);
 }
 
+function boundExpression(vrm: VRM, key: string) {
+  return vrm.expressionManager
+    ?.getExpression(key)
+    ?.binds.some(
+      (bind) =>
+        !(bind instanceof VRMExpressionMorphTargetBind) ||
+        (bind.weight > 0 &&
+          bind.primitives.some((primitive) => primitive.morphTargetInfluences?.[bind.index] != null)),
+    );
+}
+
 async function listeningClip(bytes: ArrayBuffer, body: ArrayBuffer, vrm: VRM) {
   const json = glb(bytes);
   const { bodySha256, trigger, end } = json.asset.extras ?? {};
@@ -97,7 +109,7 @@ async function listeningClip(bytes: ArrayBuffer, body: ArrayBuffer, vrm: VRM) {
     !motion?.lookAtTrack ||
     !motion.humanoidTracks.rotation.has('spine') ||
     !motion.expressionTracks.preset.has('blink') ||
-    !vrm.expressionManager?.getExpression('blink')?.binds.length ||
+    !boundExpression(vrm, 'blink') ||
     !vrm.lookAt ||
     (vrm.lookAt.applier instanceof VRMLookAtBoneApplier &&
       (!vrm.humanoid.getRawBoneNode('leftEye') || !vrm.humanoid.getRawBoneNode('rightEye')))
@@ -106,11 +118,16 @@ async function listeningClip(bytes: ArrayBuffer, body: ArrayBuffer, vrm: VRM) {
   }
   if (
     vrm.lookAt.applier instanceof VRMLookAtExpressionApplier &&
-    ['lookUp', 'lookDown', 'lookLeft', 'lookRight'].some(
-      (name) => !vrm.expressionManager?.getExpression(name)?.binds.length,
-    )
+    ['lookUp', 'lookDown', 'lookLeft', 'lookRight'].some((name) => !boundExpression(vrm, name))
   ) {
     throw new Error('眼神表情没有绑定实际变形');
+  }
+  for (const [key, label] of [
+    ['happy', '笑容'],
+    ['aa', '张口'],
+  ] as const) {
+    if (motion.expressionTracks.preset.has(key) && !boundExpression(vrm, key))
+      throw new Error(`此作品需要${label}控制，但身体缺少对应的表情绑定`);
   }
   const proxy = new VRMLookAtQuaternionProxy(vrm.lookAt);
   proxy.name = 'VRMLookAtQuaternionProxy';
@@ -180,6 +197,8 @@ export async function loadWork(work: Work) {
   }
 }
 
+const emotions = ['happy', 'sad', 'angry', 'relaxed', 'surprised'];
+
 const rests: Record<string, number> = {
   observe: 0,
   engage: 0.032,
@@ -204,6 +223,7 @@ export class Performer {
   #tilt = 0;
   #emotion = '';
   #authoredExpressions = new Set<string>();
+  #restore = new Map<string, number>();
 
   constructor(root: Group, bounds: Box3, vrm?: VRM, clip?: AnimationClip) {
     this.root = root;
@@ -215,10 +235,10 @@ export class Performer {
       if (node instanceof SkinnedMesh) node.frustumCulled = false;
     });
     const manager = vrm?.expressionManager;
-    if (vrm && !manager?.getExpression('aa')?.binds.length) this.notices.push('身体不支持语音嘴型');
-    if (vrm && !manager?.getExpression('happy')?.binds.length) this.notices.push('身体未绑定笑容');
+    if (vrm && !boundExpression(vrm, 'aa')) this.notices.push('身体不支持语音嘴型');
+    if (vrm && !boundExpression(vrm, 'happy')) this.notices.push('身体未绑定笑容');
     if (!vrm && clip) this.notices.push('二维作品按烘焙动作播放，无独立语音嘴型');
-    for (const key of ['happy', 'sad', 'angry', 'relaxed', 'surprised', 'aa']) {
+    for (const key of [...emotions, ...(manager?.mouthExpressionNames ?? [])]) {
       if (clip?.tracks.some((track) => track.name === manager?.getExpressionTrackName(key)))
         this.#authoredExpressions.add(key);
     }
@@ -246,12 +266,20 @@ export class Performer {
   stop() {
     this.mixer.stopAllAction();
     this.#playing = false;
+    this.#restore.clear();
     this.#elapsed = 0;
     this.vrm?.lookAt?.reset();
-    this.update(0, 0);
+    this.update(0);
   }
 
-  update(delta: number, mouth: number) {
+  // An undefined sample means the author owns the mouth. Zero is an
+  // actual pause within speech and therefore still owns the visemes.
+  update(delta: number, mouth?: number) {
+    const manager = this.vrm?.expressionManager;
+    // Three skips writes on constant keyframe plateaus. Put back the raw
+    // inputs before the next mixer step so an overlay never compounds.
+    for (const [key, weight] of this.#restore) manager?.setValue(key, weight);
+    this.#restore.clear();
     this.#elapsed += delta;
     if (this.#playing && this.clip) {
       this.mixer.update(delta);
@@ -263,10 +291,9 @@ export class Performer {
     }
     const vrm = this.vrm;
     if (!vrm) {
-      this.onFrame?.(delta, mouth, this.#emotion);
+      this.onFrame?.(delta, mouth ?? 0, this.#emotion);
       return;
     }
-    const manager = vrm.expressionManager;
     if (!this.#playing) {
       const t = this.#elapsed;
       const lean = rests[this.#posture] ?? 0;
@@ -276,19 +303,28 @@ export class Performer {
     }
     // Some faces blend a smile with closed eyes and lips. Preserve authored
     // closures by reducing overlapping affect as the eyelids or mouth engage.
-    const blink = manager?.getValue('blink') ?? 0;
-    for (const key of ['happy', 'sad', 'angry', 'relaxed', 'surprised']) {
-      if (this.#playing && this.#authoredExpressions.has(key)) continue;
-      const expression = manager?.getExpression(key);
-      if (!expression) continue;
-      let weight = this.#emotion === key ? 0.46 : 0;
-      if (expression.overrideBlink !== 'none' && blink)
-        weight *= expression.overrideBlink === 'block' ? 0 : 1 - blink;
-      if (expression.overrideMouth !== 'none' && mouth)
-        weight *= expression.overrideMouth === 'block' ? 0 : 1 - mouth;
-      manager!.setValue(key, weight);
+    if (manager) {
+      const blink = manager.getValue('blink') ?? 0;
+      for (const key of emotions) {
+        const authored = this.#playing && this.#authoredExpressions.has(key);
+        if (authored && mouth === undefined) continue;
+        const expression = manager.getExpression(key);
+        if (!expression) continue;
+        if (authored) this.#restore.set(key, expression.weight);
+        let weight = authored ? expression.weight : this.#emotion === key ? 0.46 : 0;
+        if (expression.overrideBlink !== 'none' && blink)
+          weight *= expression.overrideBlink === 'block' ? 0 : 1 - blink;
+        if (expression.overrideMouth !== 'none' && mouth)
+          weight *= expression.overrideMouth === 'block' ? 0 : 1 - mouth;
+        manager.setValue(key, weight);
+      }
+      for (const key of manager.mouthExpressionNames) {
+        const authored = this.#playing && this.#authoredExpressions.has(key);
+        if (authored && mouth === undefined) continue;
+        if (authored) this.#restore.set(key, manager.getValue(key) ?? 0);
+        manager.setValue(key, key === 'aa' ? (mouth ?? 0) : 0);
+      }
     }
-    if (!this.#playing || !this.#authoredExpressions.has('aa')) manager?.setValue('aa', mouth);
     vrm.update(delta);
     vrm.scene.updateMatrixWorld(true);
   }

@@ -89,7 +89,7 @@ test('stop overlap, late returns and silent observations cannot revive audio', a
   globalThis.AudioContext = class {
     state = 'running';
     createAnalyser() {
-      return { connect() {} };
+      return { connect() {}, disconnect() {} };
     }
     async decodeAudioData(buffer) {
       return new Uint8Array(buffer)[0];
@@ -329,7 +329,7 @@ test('a suspended playback write cannot outlive its exact track or affect a new 
       await wake.promise;
     }
     createAnalyser() {
-      return { connect() {}, getFloatTimeDomainData: (samples) => samples.fill(0.1) };
+      return { connect() {}, disconnect() {}, getFloatTimeDomainData: (samples) => samples.fill(0.1) };
     }
     createBuffer() {
       return { duration: 0.02, getChannelData: () => new Float32Array(480) };
@@ -364,7 +364,7 @@ test('a suspended playback write cannot outlive its exact track or affect a new 
     frameSequence: '1',
   };
   const old = port.writeAudioFrame({ ...frame, outputTrackId: 'old' });
-  assert.equal(voice.mouth(), 0);
+  assert.equal(voice.mouth(), undefined);
   await port.interruptOutputTrack({ outputTrackId: 'old' });
   context.state = 'running';
   await port.writeAudioFrame({ ...frame, outputTrackId: 'new' });
@@ -377,7 +377,7 @@ test('a suspended playback write cannot outlive its exact track or affect a new 
   const drained = port.finishOutputTrack({ outputTrackId: 'new', lifecycle: 'completed' });
   started[0].onended();
   await drained;
-  assert.equal(voice.mouth(), 0);
+  assert.equal(voice.mouth(), undefined);
   assert.deepEqual(playing, [true, false]);
   await port.close();
 });
@@ -487,4 +487,72 @@ test('explicit finish owns the clip even if an old interruption callback arrives
   assert.equal(transcribeVoice.mock.callCount(), 1);
   assert.equal(send.mock.callCount(), 1);
   assert.equal(send.mock.calls[0].arguments[0], '新的录音');
+});
+
+test('only started output owns the mouth, including silence and gaps before realtime completion', async (t) => {
+  const sources = [];
+  let level = 0;
+  globalThis.AudioContext = class {
+    state = 'running';
+    currentTime = 0;
+    createAnalyser() {
+      return {
+        connect() {},
+        disconnect() {},
+        getFloatTimeDomainData(data) {
+          data.fill(level);
+        },
+      };
+    }
+    createBuffer() {
+      return { duration: 0.02, getChannelData: () => new Float32Array(480) };
+    }
+    async decodeAudioData() {
+      return { duration: 1 };
+    }
+    createBufferSource() {
+      const source = { start() {}, connect() {}, disconnect() {}, stop() {} };
+      sources.push(source);
+      return source;
+    }
+  };
+  t.after(() => {
+    delete globalThis.AudioContext;
+  });
+  const voice = new VoiceOutput(() => {});
+  const waiting = Promise.withResolvers();
+  const read = voice.play(
+    true,
+    () => waiting.promise,
+    async () => true,
+  );
+  assert.equal(voice.mouth(), undefined);
+  waiting.resolve(Uint8Array.of(1));
+  await read;
+  assert.equal(voice.mouth(), 0);
+  level = 0.1;
+  assert.ok(voice.mouth() > 0.5);
+  sources.at(-1).onended();
+  assert.equal(voice.mouth(), undefined);
+  const port = voice.realtime();
+  const input = {
+    outputTrackId: 'out',
+    frameSequence: '1',
+    frame: new Uint8Array(960),
+    format: { channelCount: 1, sampleRateHz: 24000, maximumFrameBytes: 960 },
+  };
+  await port.writeAudioFrame(input);
+  assert.ok(voice.mouth() > 0.5);
+  sources.at(-1).onended();
+  assert.equal(voice.mouth(), 0);
+  await port.writeAudioFrame({ ...input, frameSequence: '2' });
+  assert.ok(voice.mouth() > 0.5);
+  const draining = port.finishOutputTrack({ outputTrackId: 'out', lifecycle: 'completed' });
+  assert.ok(voice.mouth() > 0.5);
+  sources.at(-1).onended();
+  await draining;
+  assert.equal(voice.mouth(), undefined);
+  await port.writeAudioFrame({ ...input, outputTrackId: 'new' });
+  await port.interruptOutputTrack({ outputTrackId: 'new' });
+  assert.equal(voice.mouth(), undefined);
 });

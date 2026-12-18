@@ -913,7 +913,7 @@ test('45 seconds includes connection, submits exactly once, drains PCM and admit
   assert.equal(r.action(), undefined);
   r.sources[1].onended();
   await turn();
-  assert.equal(mouth(), 0);
+  assert.equal(mouth(), undefined);
   assert.equal(r.state().playing, false);
   assert.equal(r.action(), 'start');
   assert.equal(r.devices.getUserMedia.mock.callCount(), 1);
@@ -945,7 +945,7 @@ test('45 seconds includes connection, submits exactly once, drains PCM and admit
   await r.advance(1);
   assert.equal(r.realtime.close.mock.callCount(), 1);
   assert.equal(r.playbackStop.mock.callCount(), 1);
-  assert.equal(mouth(), 0);
+  assert.equal(mouth(), undefined);
   assert.equal(r.state().call, undefined);
   assert.equal(r.state().call?.caption, undefined);
   await call.startSpeaking();

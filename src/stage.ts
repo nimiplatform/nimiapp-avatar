@@ -20,7 +20,7 @@ export class Stage {
   #last = 0;
   #pixel = new Uint8Array(4);
   #observer: ResizeObserver;
-  #mouth: () => number = () => 0;
+  #mouth: () => number | undefined = () => undefined;
 
   constructor(actor: Performer) {
     this.actor = actor;
@@ -79,7 +79,7 @@ export class Stage {
     this.renderer.render(this.scene, camera);
   }
 
-  mount(target: HTMLElement, mouth: () => number) {
+  mount(target: HTMLElement, mouth: () => number | undefined) {
     target.replaceChildren(this.canvas);
     this.#mouth = mouth;
     this.#observer.observe(this.canvas);

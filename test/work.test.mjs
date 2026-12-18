@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { PNG } from 'pngjs';
 import { Euler, Quaternion, Vector3 } from 'three';
@@ -80,3 +81,133 @@ test('real GLB has textured layers and changes final vertex positions', { skip: 
   assert.ok(changes > 0);
   actor.dispose();
 });
+
+function face(vrm) {
+  const binding = (name) => vrm.expressionManager.getExpression(name).binds[0];
+  const weights = () =>
+    ['happy', 'aa', 'blink'].map((name) => {
+      const bind = binding(name);
+      return bind.primitives[0].morphTargetInfluences[bind.index];
+    });
+  const aa = binding('aa');
+  const mesh = aa.primitives[0];
+  const shape = mesh.geometry.morphAttributes.position[aa.index];
+  let strongest = 0,
+    index = 0;
+  for (let i = 0; i < shape.count; i++) {
+    const displacement = new Vector3().fromBufferAttribute(shape, i).lengthSq();
+    if (displacement > strongest) {
+      strongest = displacement;
+      index = i;
+    }
+  }
+  return {
+    check: (...expected) =>
+      weights().forEach((value, key) =>
+        assert.ok(
+          Math.abs(value - expected[key]) < 0.0001,
+          'actual morphs ' + weights().join(',') + ' expected ' + expected.join(','),
+        ),
+      ),
+    lip: () => mesh.getVertexPosition(index, new Vector3()),
+  };
+}
+
+for (const [label, path, smile, blink, opening] of [
+  ['mixed', process.env.AVATAR_MIXED_VRMA, 0.6, 0.4, 0.2],
+  ['protected', process.env.AVATAR_PROTECTED_VRMA, 0.3, 1, 0.5],
+]) {
+  test(
+    'real ' +
+      label +
+      ' VRMA preserves authored expression tracks while speech takes and releases the mouth',
+    { skip: !AVATAR_VRM || !path },
+    async (t) => {
+      const actor = await loadWork({
+        body: await read(AVATAR_VRM),
+        motion: await read(path),
+        format: 'vrm',
+      });
+      t.after(() => actor.dispose());
+      const { check, lip } = face(actor.vrm);
+      const happy = actor.vrm.expressionManager.getExpression('happy');
+      actor.play();
+      actor.update(1.6);
+      check(smile, 0.5 * (1 - smile), 0);
+      const author = lip();
+      actor.update(0, 0.8);
+      check(smile * 0.2, 0.8 * (1 - smile * 0.2), 0);
+      assert.ok(author.distanceTo(lip()) > 1e-4);
+      actor.update(0);
+      assert.ok(author.distanceTo(lip()) < 1e-5);
+      for (let i = 0; i < 60; i++) actor.update(0.001, 0.8);
+      check(smile * 0.2, 0.8 * (1 - smile * 0.2), 0);
+      actor.update(0, 0);
+      check(smile, 0, 0);
+      actor.update(0);
+      check(smile, 0.5 * (1 - smile), 0);
+      happy.overrideMouth = 'block';
+      actor.update(0, 0.8);
+      check(0, 0.8, 0);
+      happy.overrideMouth = 'blend';
+      actor.update(0.535);
+      const midSmile = label === 'mixed' ? 0.6 : 0.15;
+      check(midSmile, 0.5 * (1 - midSmile), 0.5 * (1 - midSmile));
+      happy.overrideBlink = 'block';
+      actor.update(0, 0.8);
+      check(0, 0.8, 0.5);
+      happy.overrideBlink = 'blend';
+      actor.update(0.105);
+      check(label === 'mixed' ? 0.6 : 0, opening, blink);
+      actor.update(0, 0.8);
+      check(0, 0.8, 1);
+      actor.update(0);
+      check(label === 'mixed' ? 0.6 : 0, opening, blink);
+      actor.update(0, 0.9);
+      actor.play();
+      actor.update(0.3);
+      check(0, 0, 0);
+      actor.update(1.3);
+      check(smile, 0.5 * (1 - smile), 0);
+      actor.update(0.1, 0.9);
+      actor.stop();
+      check(0, 0, 0);
+    },
+  );
+}
+
+function editJsonCopy(bytes, change) {
+  const buffer = Buffer.from(bytes.slice(0));
+  const json = buffer.subarray(20, 20 + buffer.readUInt32LE(12));
+  const doc = JSON.parse(json.toString());
+  change(doc);
+  const replacement = Buffer.from(JSON.stringify(doc));
+  assert.ok(replacement.length <= json.length);
+  json.fill(32);
+  replacement.copy(json);
+  return buffer.buffer;
+}
+
+test(
+  'an authored expression cannot be accepted if its target has no binding',
+  { skip: !AVATAR_VRM || !process.env.AVATAR_MIXED_VRMA },
+  async () => {
+    const body = await read(AVATAR_VRM);
+    const motion = await read(process.env.AVATAR_MIXED_VRMA);
+    for (const [key, message] of [
+      ['happy', /笑容.*绑定/],
+      ['aa', /张口.*绑定/],
+      ['blink', /缺少可用的眨眼/],
+    ]) {
+      const broken = editJsonCopy(body, (json) => {
+        const expr = json.extensions.VRMC_vrm.expressions.preset[key];
+        if (key === 'blink') expr.morphTargetBinds[0].weight = 0;
+        else expr.morphTargetBinds = [];
+      });
+      const matched = editJsonCopy(motion, (json) => {
+        json.asset.extras.bodySha256 = createHash('sha256').update(new Uint8Array(broken)).digest('hex');
+      });
+      await assert.rejects(loadWork({ format: 'vrm', body: broken, motion: matched }), message);
+    }
+  },
+);

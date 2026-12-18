@@ -2,6 +2,7 @@ import type { NimiAgentRealtimePlaybackPort } from '@nimiplatform/kit/features/a
 
 type Track = {
   next: number;
+  completed: boolean;
   sources: Set<AudioBufferSourceNode>;
   drained: Promise<void>;
   finish: () => void;
@@ -35,7 +36,12 @@ export class VoiceOutput {
   }
 
   mouth = () => {
-    if (!this.#meter || this.#context?.state !== 'running' || (!this.#source && !this.#streaming)) return 0;
+    if (!this.#meter || this.#context?.state !== 'running') return undefined;
+    if (!this.#source && !this.#streaming) {
+      // An underrun between two PCM frames is silence, not a finished utterance.
+      for (const track of this.#tracks.values()) if (track.next > 0) return 0;
+      return undefined;
+    }
     this.#meter.getFloatTimeDomainData(this.#samples);
     let energy = 0;
     for (const sample of this.#samples) energy += sample * sample;
@@ -45,6 +51,8 @@ export class VoiceOutput {
   #device() {
     if (!this.#context) {
       this.#context = new AudioContext({ latencyHint: 'interactive' });
+    }
+    if (!this.#meter) {
       this.#meter = this.#context.createAnalyser();
       this.#meter.fftSize = this.#samples.length;
       this.#meter.connect(this.#context.destination);
@@ -105,7 +113,13 @@ export class VoiceOutput {
     }
     this.#streaming = false;
     for (const key of this.#tracks.keys()) this.#stopTrack(key);
+    this.#releaseMeter();
     this.#changed(false);
+  }
+
+  #releaseMeter() {
+    this.#meter?.disconnect();
+    this.#meter = undefined;
   }
 
   #syncPlayback() {
@@ -125,6 +139,7 @@ export class VoiceOutput {
       source.disconnect();
     }
     track.finish();
+    if (!this.#tracks.size && !this.#source) this.#releaseMeter();
     if (this.#streaming) this.#syncPlayback();
   }
 
@@ -153,7 +168,7 @@ export class VoiceOutput {
         let track = this.#tracks.get(outputTrackId);
         if (!track) {
           const { promise, resolve } = Promise.withResolvers<void>();
-          track = { next: 0, sources: new Set(), drained: promise, finish: resolve };
+          track = { next: 0, completed: false, sources: new Set(), drained: promise, finish: resolve };
           this.#tracks.set(outputTrackId, track);
         }
         // Interrupt may arrive while a suspended device resumes. The write
@@ -176,9 +191,8 @@ export class VoiceOutput {
           source.disconnect();
           track.sources.delete(source);
           if (track.sources.size === 0 && this.#tracks.get(outputTrackId) === track) {
-            this.#tracks.delete(outputTrackId);
-            track.finish();
-            this.#syncPlayback();
+            if (track.completed) this.#stopTrack(outputTrackId);
+            else this.#syncPlayback();
           }
         };
         const start = Math.max(context.currentTime, track.next);
@@ -188,8 +202,12 @@ export class VoiceOutput {
       },
       finishOutputTrack: async ({ outputTrackId, lifecycle }) => {
         if (!valid()) return;
-        if (lifecycle === 'completed') await this.#tracks.get(outputTrackId)?.drained;
-        else this.#stopTrack(outputTrackId);
+        const track = this.#tracks.get(outputTrackId);
+        if (!track) return;
+        if (lifecycle === 'completed' && track.sources.size) {
+          track.completed = true;
+          await track.drained;
+        } else this.#stopTrack(outputTrackId);
       },
       interruptOutputTrack: async ({ outputTrackId }) => {
         if (valid()) this.#stopTrack(outputTrackId);
