@@ -32,6 +32,7 @@ import { Companion, emptyView, type View } from './session.ts';
 import { captionLines, latestReadableId } from './captions.ts';
 import { callStatus, speechAction, type CallLimit } from './call.ts';
 import { bindPointer } from './native.ts';
+import { openHistory } from './chat-layout.ts';
 import './style.css';
 
 const native = window.avatarWindow;
@@ -95,6 +96,7 @@ function Panel({ view }: { view: View }) {
     view.playing ? { messageId: view.reading, turnId: display?.voiceTurnRef } : undefined,
   );
   const inFlight = recording !== 'idle';
+  const notice = !!confirm || !!upload;
   const showTranscript =
     !!display &&
     talk &&
@@ -114,8 +116,7 @@ function Panel({ view }: { view: View }) {
     (!!pending && !chat.sending) ||
     inFlight ||
     !!call ||
-    !!confirm ||
-    !!upload ||
+    notice ||
     opening;
 
   useLayoutEffect(() => {
@@ -149,8 +150,8 @@ function Panel({ view }: { view: View }) {
     setPortrait(false);
   }, [companion.stage]);
 
-  // A focused reply opens at its first sentence. History only moves when
-  // opened. Progress ticks and unrelated projection updates move neither.
+  // A focused reply opens at its first sentence. Progress ticks and
+  // unrelated updates move neither it nor the reader's history position.
   const compact = history ? undefined : lines.at(-1);
   const reading = compact?.reading ? compact.key : undefined;
   const firstKey = history ? undefined : lines[0]?.key;
@@ -173,27 +174,7 @@ function Panel({ view }: { view: View }) {
     bookmark.current = null;
     if (!pane) return;
     pane.style.height = '';
-    if (history) {
-      const limit = pane.getBoundingClientRect().height;
-      const style = getComputedStyle(pane);
-      const padding =
-        parseFloat(style.paddingTop) +
-        parseFloat(style.paddingBottom) +
-        parseFloat(style.borderTopWidth) +
-        parseFloat(style.borderBottomWidth);
-      const bottom = pane.lastElementChild?.getBoundingClientRect().bottom;
-      if (bottom !== undefined) {
-        let height = 0;
-        for (const row of Array.from(pane.children).reverse()) {
-          const needed = bottom - row.getBoundingClientRect().top + padding;
-          if (needed > limit) break;
-          height = needed;
-        }
-        if (height >= limit * 0.45) pane.style.height = Math.ceil(height) + 'px';
-      }
-      pane.scrollTop = pane.scrollHeight;
-      return;
-    }
+    if (history) return openHistory(pane);
     if (reading) {
       pane.scrollTop = 0;
     } else if (saved && pane.lastElementChild === saved.line) {
@@ -491,8 +472,9 @@ function Panel({ view }: { view: View }) {
     };
   }, [companion.stage, display?.displayId, view.hasMotion, view.canSmile, choosing]);
   useLayoutEffect(() => {
-    if (talk && !choosing && !inputDisabled) messageBox.current?.focus({ preventScroll: true });
-  }, [talk, chat.status, choosing]);
+    if (talk && !choosing && !inputDisabled && view.visible && document.hasFocus())
+      messageBox.current?.focus({ preventScroll: true });
+  }, [talk, chat.status, choosing, notice]);
   useLayoutEffect(() => {
     const stage = document.getElementById('stage')!;
     stage.dataset.mode = preview ? 'preview' : talk ? 'chat' : 'companion';
@@ -775,7 +757,7 @@ function Panel({ view }: { view: View }) {
                       MiB。结果会添加到草稿，检查后再发送。
                     </p>
                     <div className="row">
-                      <button onClick={() => setUpload(null)}>取消</button>
+                      <button autoFocus onClick={() => setUpload(null)}>取消</button>
                       <button
                         className="primary"
                         disabled={
@@ -844,7 +826,7 @@ function Panel({ view }: { view: View }) {
                       </>
                     )}
                     <div className="row">
-                      <button onClick={() => setConfirm(null)}>取消</button>
+                      <button autoFocus onClick={() => setConfirm(null)}>取消</button>
                       <button
                         className="primary"
                         disabled={
@@ -985,8 +967,8 @@ function Panel({ view }: { view: View }) {
                     </div>
                     <small>转写和对话可能由云端处理并计费。取消无法撤销已提交的任务。</small>
                   </>
-                ) : confirm || upload ? null : (
-                  <>
+                ) : (
+                  <div hidden={notice}>
                     {chat.refusal && <small role="alert">{chat.refusal}</small>}
                     <form
                       onSubmit={(event) => {
@@ -1045,7 +1027,7 @@ function Panel({ view }: { view: View }) {
                     {!display.quiet && !view.muted && display.autoplay && !display.canPlay && (
                       <small>自动播报已暂停。</small>
                     )}
-                  </>
+                  </div>
                 )}
               </div>
             </div>{' '}
