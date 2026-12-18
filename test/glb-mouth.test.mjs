@@ -186,3 +186,15 @@ test('non-finite or incomplete mouth displacements cannot be admitted as live co
     await assert.rejects(loadWork(work(options)), /嘴型|几何/);
   }
 });
+
+test('camera framing includes authored arm motion without resizing the character during a clip', async (t) => {
+  const actor = await loadWork(work());
+  t.after(() => actor.dispose());
+  const framing = actor.bounds.clone();
+  actor.play();
+  actor.update(0.75);
+  const extended = actor.root.children[0].getVertexPosition(1, new Vector3());
+  assert.ok(extended.x > 1.2);
+  assert.ok(framing.containsPoint(extended));
+  assert.ok(actor.bounds.equals(framing));
+});

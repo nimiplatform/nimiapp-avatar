@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { PNG } from 'pngjs';
-import { Euler, Mesh, Quaternion, Vector3 } from 'three';
+import { Mesh, Quaternion, Vector3 } from 'three';
 import { loadWork } from '../src/work.ts';
 import { createCat } from '../src/cat.ts';
 
@@ -48,12 +48,16 @@ test(
     const body = await read(AVATAR_VRM);
     const motion = await read(AVATAR_VRMA);
     const actor = await loadWork({ body, motion, format: 'vrm' });
+    const eye = actor.vrm.humanoid.getRawBoneNode('leftEye');
+    const rest = eye.getWorldQuaternion(new Quaternion());
     actor.play();
     actor.setEmotion('happy');
     actor.update(2.27, 0.35);
-    const eye = actor.vrm.humanoid.getRawBoneNode('leftEye');
-    const angle = new Euler().setFromQuaternion(eye.getWorldQuaternion(new Quaternion())).x;
-    assert.ok(Math.abs(angle) < 0.015);
+    // Rest axes differ between rigs. The authored target lies straight
+    // ahead of the original eye, not along an arbitrary joint's local Z.
+    const delta = eye.getWorldQuaternion(new Quaternion()).multiply(rest.invert());
+    const forward = new Vector3(0, 0, 1);
+    assert.ok(forward.angleTo(forward.clone().applyQuaternion(delta)) < 0.015);
     const weight = (name) => {
       const bind = actor.vrm.expressionManager.getExpression(name).binds[0];
       return bind.primitives[0].morphTargetInfluences[bind.index];
