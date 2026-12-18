@@ -2430,6 +2430,22 @@ test('a cancel before admission preserves the draft without submitting a late tr
   assert.equal(r.saved().submission, null);
 });
 
+test('cancelling a transcript while its private write outlives the app leaves no unsent receipt', async (t) => {
+  const r = slowDraft(t);
+  const capture = new AbortController();
+  r.client.conversation.send = t.mock.fn();
+  await turn();
+  const sending = r.companion.chat.send('撤销录音', capture.signal);
+  await turn();
+  assert.equal(r.writes[0].value.submission.text, '撤销录音');
+  capture.abort();
+  r.lifetime.abort();
+  r.gate.resolve();
+  await sending;
+  assert.equal(r.client.conversation.send.mock.callCount(), 0);
+  assert.equal(r.saved().submission, null);
+});
+
 test('a delayed refusal for one partner never inserts voice text into a different binding', async (t) => {
   const gate = Promise.withResolvers();
   const r = admissionTest(t, () => gate.promise);

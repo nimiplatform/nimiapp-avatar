@@ -153,7 +153,10 @@ export class Conversation {
       artifactIds: [],
     };
     try {
-      this.#preparing = store.prepare(pending, signal ? { preserveDraft: true } : { textRevision: revision });
+      this.#preparing = store.prepare(
+        pending,
+        signal ? { preserveDraft: true, signal } : { textRevision: revision },
+      );
       try {
         await this.#preparing;
       } catch (error) {
