@@ -107,7 +107,13 @@ function Panel({ view }: { view: View }) {
 
   const active = Boolean(preview || display);
   const inputDisabled =
-    chat.status !== 'ready' || !!pending || inFlight || !!call || !!confirm || !!upload || view.busy;
+    chat.status !== 'ready' ||
+    (!!pending && !chat.sending) ||
+    inFlight ||
+    !!call ||
+    !!confirm ||
+    !!upload ||
+    view.busy;
 
   useLayoutEffect(() => {
     const controls = tray.current!;
@@ -952,6 +958,10 @@ function Panel({ view }: { view: View }) {
                         ref={messageBox}
                         value={chat.text}
                         disabled={inputDisabled}
+                        readOnly={!!pending}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault();
+                        }}
                         onChange={(event) => conversation?.edit(event.target.value)}
                       />
                       <button
