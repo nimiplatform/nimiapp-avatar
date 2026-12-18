@@ -23,6 +23,7 @@ import {
   createVRMAnimationClip,
   type VRMAnimation,
 } from '@pixiv/three-vrm-animation';
+import { prepareSpeechFace } from './speech-face.ts';
 
 export interface Work {
   body: ArrayBuffer;
@@ -224,6 +225,8 @@ export class Performer {
   #emotion = '';
   #authoredExpressions = new Set<string>();
   #restore = new Map<string, number>();
+  #speechFaces = new Map<string, (active: boolean) => void>();
+  #suppressed = new Set<string>();
 
   constructor(root: Group, bounds: Box3, vrm?: VRM, clip?: AnimationClip) {
     this.root = root;
@@ -235,7 +238,17 @@ export class Performer {
       if (node instanceof SkinnedMesh) node.frustumCulled = false;
     });
     const manager = vrm?.expressionManager;
-    if (vrm && !boundExpression(vrm, 'aa')) this.notices.push('身体不支持语音嘴型');
+    const vowel = manager?.getExpression('aa');
+    if (vrm && (!vowel || !boundExpression(vrm, 'aa'))) this.notices.push('身体不支持语音嘴型');
+    else if (vowel) {
+      for (const key of emotions) {
+        const expression = manager?.getExpression(key);
+        if (!expression || expression.overrideMouth === 'none') continue;
+        const swap = prepareSpeechFace(expression, vowel);
+        if (swap) this.#speechFaces.set(key, swap);
+        else this.#suppressed.add(key);
+      }
+    }
     if (vrm && !boundExpression(vrm, 'happy')) this.notices.push('身体未绑定笑容');
     if (!vrm && clip) this.notices.push('二维作品按烘焙动作播放，无独立语音嘴型');
     for (const key of [...emotions, ...(manager?.mouthExpressionNames ?? [])]) {
@@ -301,21 +314,28 @@ export class Performer {
       vrm.humanoid.getNormalizedBoneNode('spine')!.rotation.x = this.#tilt + Math.sin(t * 1.8) * 0.014;
       manager?.setValue('blink', Math.max(0, 1 - Math.abs((t % 4.2) - 3.82) * 11));
     }
-    // Some faces blend a smile with closed eyes and lips. Preserve authored
-    // closures by reducing overlapping affect as the eyelids or mouth engage.
+    // Give speech the mouth for the whole track, including pauses. Keep
+    // authored upper-face curves and their native eyelid overrides intact.
     if (manager) {
       const blink = manager.getValue('blink') ?? 0;
       for (const key of emotions) {
         const authored = this.#playing && this.#authoredExpressions.has(key);
-        if (authored && mouth === undefined) continue;
+        const selected = this.#emotion === key;
+        this.#speechFaces.get(key)?.(mouth !== undefined && (authored || selected));
+        const conflict = mouth !== undefined && this.#suppressed.has(key);
+        if (authored && !conflict) continue;
         const expression = manager.getExpression(key);
         if (!expression) continue;
         if (authored) this.#restore.set(key, expression.weight);
-        let weight = authored ? expression.weight : this.#emotion === key ? 0.46 : 0;
-        if (expression.overrideBlink !== 'none' && blink)
+        let weight = authored ? expression.weight : selected ? 0.46 : 0;
+        if (conflict && weight) {
+          const note =
+            key === 'happy' ? '笑容与嘴型无法分开，语音期间会暂停笑容' : '语音期间会暂停与嘴型冲突的表情';
+          if (!this.notices.includes(note)) this.notices.push(note);
+          weight = 0;
+        } else if (!authored && expression.overrideBlink !== 'none' && blink) {
           weight *= expression.overrideBlink === 'block' ? 0 : 1 - blink;
-        if (expression.overrideMouth !== 'none' && mouth)
-          weight *= expression.overrideMouth === 'block' ? 0 : 1 - mouth;
+        }
         manager.setValue(key, weight);
       }
       for (const key of manager.mouthExpressionNames) {
@@ -330,6 +350,7 @@ export class Performer {
   }
 
   dispose() {
+    for (const swap of this.#speechFaces.values()) swap(false);
     this.mixer.stopAllAction();
     this.mixer.uncacheRoot(this.root);
     VRMUtils.deepDispose(this.root);

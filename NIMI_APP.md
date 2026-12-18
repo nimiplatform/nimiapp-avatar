@@ -22,6 +22,8 @@ The timer starts at confirmation and includes connection time. The app hangs up 
 
 Nimi manages this app’s private storage for drafts and pending message receipts. The app reads model and audio bytes for the selected display. Revoking access stops future reads. A recipient can already have received those bytes.
 
-Home and local preview open one VRM body, optionally with its matching LINEAR listening VRMA, or a layered GLB with a Listening motion. The 2D motion is baked, so its mouth cannot follow a live voice. Preview does not change a partner's saved work. Live2D is not included. Window controls are currently in Chinese.
+Home and local preview open one VRM body, optionally with its matching LINEAR listening VRMA, or a layered GLB with a Listening motion. On VRM bodies with lip sync, the mouth follows speech during playback. When speech ends or you interrupt it, the mouth returns to the current pose. Expressions such as a smile pause during speech if the model cannot separate them from the mouth.
+
+The 2D motion is baked, so its mouth cannot follow a live voice. Preview does not change a partner's saved work. Live2D is not included. Window controls are currently in Chinese.
 
 If no partner appears, check the connection in Nimi Center and reselect the app from Home. Check microphone permissions in system settings. For help, see [Nimi Avatar issues](https://github.com/nimiplatform/nimiapp-avatar/issues).

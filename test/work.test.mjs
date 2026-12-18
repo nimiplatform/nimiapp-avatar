@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { PNG } from 'pngjs';
-import { Euler, Quaternion, Vector3 } from 'three';
+import { Euler, Mesh, Quaternion, Vector3 } from 'three';
 import { loadWork } from '../src/work.ts';
 import { createCat } from '../src/cat.ts';
 
@@ -110,6 +110,7 @@ function face(vrm) {
         ),
       ),
     lip: () => mesh.getVertexPosition(index, new Vector3()),
+    localLip: () => Mesh.prototype.getVertexPosition.call(mesh, index, new Vector3()),
   };
 }
 
@@ -129,48 +130,72 @@ for (const [label, path, smile, blink, opening] of [
         format: 'vrm',
       });
       t.after(() => actor.dispose());
-      const { check, lip } = face(actor.vrm);
+      const { check, lip, localLip } = face(actor.vrm);
       const happy = actor.vrm.expressionManager.getExpression('happy');
+      const full = happy.binds[0];
+      const mesh = full.primitives[0];
+      const restingLip = localLip();
       actor.play();
       actor.update(1.6);
       check(smile, 0.5 * (1 - smile), 0);
       const author = lip();
       actor.update(0, 0.8);
-      check(smile * 0.2, 0.8 * (1 - smile * 0.2), 0);
+      check(smile, 0.8, 0);
       assert.ok(author.distanceTo(lip()) > 1e-4);
       actor.update(0);
       assert.ok(author.distanceTo(lip()) < 1e-5);
       for (let i = 0; i < 60; i++) actor.update(0.001, 0.8);
-      check(smile * 0.2, 0.8 * (1 - smile * 0.2), 0);
+      check(smile, 0.8, 0);
+      const upper = [...happy.binds];
+      assert.equal(upper.length, 2);
+      const spoken = lip();
       actor.update(0, 0);
       check(smile, 0, 0);
+      assert.ok(spoken.distanceTo(lip()) > 0.001);
+      assert.equal(mesh.morphTargetInfluences[full.index], 0);
+      assert.ok(
+        restingLip.distanceTo(localLip()) < 1e-5,
+        'the smile itself must not reopen the lips during a pause',
+      );
+      for (const bind of upper) assert.ok(Math.abs(mesh.morphTargetInfluences[bind.index] - smile) < 1e-5);
       actor.update(0);
+      assert.ok(happy.binds[0] === full);
+      for (const bind of upper) assert.equal(mesh.morphTargetInfluences[bind.index], 0);
       check(smile, 0.5 * (1 - smile), 0);
-      happy.overrideMouth = 'block';
-      actor.update(0, 0.8);
-      check(0, 0.8, 0);
-      happy.overrideMouth = 'blend';
+      assert.equal(happy.overrideMouth, 'blend');
       actor.update(0.535);
       const midSmile = label === 'mixed' ? 0.6 : 0.15;
       check(midSmile, 0.5 * (1 - midSmile), 0.5 * (1 - midSmile));
       happy.overrideBlink = 'block';
       actor.update(0, 0.8);
-      check(0, 0.8, 0.5);
+      check(midSmile, 0.8, 0);
       happy.overrideBlink = 'blend';
       actor.update(0.105);
       check(label === 'mixed' ? 0.6 : 0, opening, blink);
       actor.update(0, 0.8);
-      check(0, 0.8, 1);
+      check(label === 'mixed' ? 0.6 : 0, 0.8, blink);
       actor.update(0);
       check(label === 'mixed' ? 0.6 : 0, opening, blink);
       actor.update(0, 0.9);
       actor.play();
-      actor.update(0.3);
+      assert.ok(happy.binds[0] === full);
+      actor.update(0.3, 0.15);
+      check(0, 0.15, 0);
+      actor.update(0);
       check(0, 0, 0);
       actor.update(1.3);
       check(smile, 0.5 * (1 - smile), 0);
       actor.update(0.1, 0.9);
       actor.stop();
+      assert.ok(happy.binds[0] === full);
+      check(0, 0, 0);
+      actor.play();
+      actor.update(1.6, 0.6);
+      actor.update(2.1, 0.9);
+      assert.equal(actor.playing, false);
+      assert.ok(happy.binds[0] === full);
+      check(0, 0.9, 0);
+      actor.update(0);
       check(0, 0, 0);
     },
   );
@@ -208,6 +233,55 @@ test(
         json.asset.extras.bodySha256 = createHash('sha256').update(new Uint8Array(broken)).digest('hex');
       });
       await assert.rejects(loadWork({ format: 'vrm', body: broken, motion: matched }), message);
+    }
+  },
+);
+
+test(
+  'speech only separates verified conflicting shapes and reports indivisible expressions',
+  { skip: !AVATAR_VRM || !process.env.AVATAR_MIXED_VRMA },
+  async (t) => {
+    const source = await read(AVATAR_VRM);
+    const motion = await read(process.env.AVATAR_MIXED_VRMA);
+    for (const [override, wrongMouth, expected] of [
+      ['none', '_MTH_Angry', 0.6],
+      ['blend', '_MTH_Angry', 0],
+      ['blend', '_EYE_Joy', 0],
+      ['block', '_MTH_Angry', 0],
+      ['block', null, 0.6],
+    ]) {
+      const body = editJsonCopy(source, (json) => {
+        const preset = json.extensions.VRMC_vrm.expressions.preset;
+        preset.happy.overrideMouth = override;
+        const names = json.meshes.find((mesh) => mesh.extras?.targetNames?.length).extras.targetNames;
+        if (wrongMouth) {
+          // Swapped parts may still add up to the full expression, but move the wrong vertices.
+          const a = names.findIndex((name) => name.endsWith('_MTH_Joy'));
+          const b = names.findIndex((name) => name.endsWith(wrongMouth));
+          assert.ok(a >= 0 && b >= 0);
+          [names[a], names[b]] = [names[b], names[a]];
+        }
+      });
+      const changed = editJsonCopy(motion, (json) => {
+        json.asset.extras.bodySha256 = createHash('sha256').update(new Uint8Array(body)).digest('hex');
+      });
+      const actor = await loadWork({ format: 'vrm', body, motion: changed });
+      t.after(() => actor.dispose());
+      const { check } = face(actor.vrm);
+      actor.play();
+      actor.update(1.6);
+      const original = override === 'none' ? 0.5 : override === 'block' ? 0 : 0.2;
+      check(0.6, original, 0);
+      for (const sample of [0, 1, 0.15, 0]) {
+        actor.update(0, sample);
+        check(expected, sample, 0);
+      }
+      assert.equal(
+        actor.notices.some((note) => note.includes('笑容')),
+        expected === 0,
+      );
+      actor.update(0);
+      check(0.6, original, 0);
     }
   },
 );
