@@ -1,10 +1,10 @@
 # Nimi Avatar
 
-Select a partner in Nimi Home or Zhiyu and choose Nimi Avatar for the desktop. Review which character files will be shared before confirming. This window shows one AI partner at a time.
+Open Nimi Avatar, choose a partner and confirm **在这里显示**. You can also bring a partner here from Nimi Home or Zhiyu. To preview a local file, choose **预览文件** and use the back arrow to return to the partner list.
 
 Drag the character to move it. On a multi-display desktop, choose **移到下一块屏幕** in the menu to move the window to the next display. Click it to play a listening motion when available. In the menu, adjust size, keep the window above others, mute this window or ask the partner to stay quiet across display apps. Hiding stops capture and playback. Reopen from Home to recall the selected partner.
 
-Type a message or choose Record, then finish to transcribe and send. Cancel discards unfinished input. If your microphone disconnects while recording, the app discards that recording and keeps your text draft. To transcribe a recording up to 6 MiB, choose 转写录音文件 in the menu. Review the draft and send it when ready. Speech, transcription and AI replies can use cloud services and incur charges. An explicit read-aloud request applies only to this window. If the partner is busy or has no model configured, your message stays editable. A refused voice transcript is appended to any existing draft. Review all the text before sending. If delivery is uncertain, check the receipt before continuing the original request.
+Type a message or choose Record, then finish to transcribe and send. Cancel discards unfinished input. If your microphone disconnects while recording, the app discards that recording and keeps your text draft. To transcribe a recording up to 6 MiB, choose 转写录音 in the controls. Review the draft and send it when ready. Speech, transcription and AI replies can use cloud services and incur charges. An explicit read-aloud request applies only to this window. If the partner is busy or has no model configured, your message stays editable. A refused voice transcript is appended to any existing draft. Review all the text before sending. If delivery is uncertain, check the receipt before continuing the original request.
 
 ## Voice calls
 
@@ -26,4 +26,4 @@ Home and local preview open one VRM body, optionally with its matching LINEAR li
 
 Layered GLB characters can follow speech with a working `jawOpen` shape and an optional `mouthClose` shape for the lips. Without usable mouth controls they retain their original animation. Preview does not change a partner's saved work. Live2D is not included. Window controls are currently in Chinese.
 
-If no partner appears, check the connection in Nimi Center and reselect the app from Home. Check microphone permissions in system settings. For help, see [Nimi Avatar issues](https://github.com/nimiplatform/nimiapp-avatar/issues).
+If no partner appears, check the connection in Nimi Center and select your partner again. Check microphone permissions in system settings. For help, see [Nimi Avatar issues](https://github.com/nimiplatform/nimiapp-avatar/issues).

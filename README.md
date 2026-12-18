@@ -8,7 +8,7 @@ Use Node 24.24 or later in the Node 24 line and the pinned pnpm version. Install
 
 This version requires a matching Nimi Home, App Tools, SDK, App Shell, Kit and protected native binding with desktop display delivery. Until the packages are published, use local development overrides in `pnpm-workspace.yaml` for all five complete .tgz archives and run `pnpm install`. Keep the ordinary registry ranges in package.json. Local overrides are excluded from public release builds.
 
-Open Nimi Home with Developer Mode enabled. Run `pnpm dev -- --list-registrations`, then `pnpm dev -- --resume <selector>` for an existing registration. Use `pnpm dev` for the first launch. Choose the target partner and display app in Home. The receiver never enumerates partners to infer a target. Interactive chat looks up the already selected handle to resolve its protected draft key.
+Open Nimi Home with Developer Mode enabled. Run `pnpm dev -- --list-registrations`, then `pnpm dev -- --resume <selector>` for an existing registration. Use `pnpm dev` for the first launch. Pick a partner here or send one from Home or Zhiyu. The picker uses public partner references and asks Runtime to prepare the exact caller registration. Confirmation is required before display. Never infer a handoff from a name, App ID, or list order. Interactive chat looks up the approved handle for its protected draft key. The native tray keeps Nimi Center available when the on-screen handle is hidden.
 
 ## Models and tests
 

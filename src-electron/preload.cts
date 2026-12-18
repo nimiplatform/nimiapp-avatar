@@ -17,6 +17,15 @@ contextBridge.exposeInMainWorld('avatarWindow', {
       ipcRenderer.removeListener('avatar:pointer', listener);
     };
   },
+  observeMenu: (onChange: (action: 'controls' | 'center') => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, action: unknown) => {
+      if (action === 'controls' || action === 'center') onChange(action);
+    };
+    ipcRenderer.on('avatar:menu', listener);
+    return () => {
+      ipcRenderer.removeListener('avatar:menu', listener);
+    };
+  },
   observeScreenMove: (onChange: (available: boolean) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, available: boolean) =>
       onChange(available === true);

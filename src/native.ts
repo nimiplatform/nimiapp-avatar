@@ -1,4 +1,3 @@
-import { findCenterEdge } from './center-layout.ts';
 import type { Stage } from './stage.ts';
 
 declare global {
@@ -22,6 +21,7 @@ declare global {
       observePointer(
         listener: (cursor: { x: number; y: number } | undefined, sampledAt: number) => void,
       ): () => void;
+      observeMenu(listener: (action: 'controls' | 'center') => void): () => void;
       observeScreenMove(listener: (available: boolean) => void): () => void;
       observe(listener: (visible: boolean, cursor?: { x: number; y: number }) => void): () => void;
     };
@@ -30,48 +30,15 @@ declare global {
 
 export function bindPointer(stage: () => Stage | undefined) {
   const native = window.avatarWindow;
-  const shell = document.querySelector('nimi-shell')!;
   const panel = document.querySelector<HTMLElement>('#app')!;
-  let movingCenter = false;
-  let settled: number | undefined;
-
-  // Hit testing returns the public shell host even when the target is
-  // inside it. The shell owns the icon, its position and its drag gesture.
-  const layout = () =>
-    requestAnimationFrame(() => {
-      const edge = findCenterEdge(
-        window.innerWidth,
-        window.innerHeight,
-        (x, y) => document.elementFromPoint(x, y) === shell,
-      );
-      if (edge) panel.dataset.center = edge;
-    });
-  layout();
-  shell.addEventListener('nimi:ready', layout);
-  shell.addEventListener('nimi:scope-change', layout);
-  window.addEventListener('resize', layout);
-  window.addEventListener(
-    'pointerdown',
-    (event) => {
-      if (dragging) return;
-      movingCenter = event.target === shell;
-      if (movingCenter) {
-        window.clearTimeout(settled);
-        change(true);
-      }
-    },
-    true,
-  );
-  const centerDrop = () => {
-    if (!movingCenter) return;
-    movingCenter = false;
-    layout();
-    // The shell snaps to the edge over 240ms. A release near the middle
-    // may leave both hit-test lines empty on the first frame.
-    settled = window.setTimeout(layout, 300);
+  let hideTools: number | undefined;
+  const revealTools = () => {
+    window.clearTimeout(hideTools);
+    panel.dataset.near = '';
+    hideTools = window.setTimeout(() => {
+      delete panel.dataset.near;
+    }, 1800);
   };
-  window.addEventListener('pointerup', centerDrop, true);
-  window.addEventListener('pointercancel', centerDrop, true);
   let dragging:
     | {
         pointerId: number;
@@ -91,24 +58,26 @@ export function bindPointer(stage: () => Stage | undefined) {
     native.control(next ? 'interactive' : 'pass');
   }
   const stopHover = () => window.clearTimeout(hoverTimer);
-  const probe = (x: number, y: number) => {
+  const probe = (x: number, y: number, moved = false) => {
     stopHover();
-    if (!visible || movingCenter || dragging) return;
+    if (!visible || dragging) return;
     const element = document.elementFromPoint(x, y);
     const current = stage();
     if (current && element === current.canvas) {
-      change(current.hit(x, y));
-      // A sleeve can move across a resting cursor. Sample only this pixel,
-      // only while it is over the canvas and no drag is in progress.
-      hoverTimer = window.setTimeout(() => probe(x, y), 100);
+      const hit = current.hit(x, y);
+      change(hit);
+      if (moved && hit) revealTools();
     } else change(Boolean(element?.closest('[data-panel],nimi-shell')));
+    // Both the silhouette and its floating controls can move out from
+    // under a resting pointer. Only sample pixels while over the canvas.
+    if (current) hoverTimer = window.setTimeout(() => probe(x, y), 100);
   };
   document.addEventListener('mouseleave', () => {
     lastPointerAt = Date.now();
     stopHover();
   });
   native.observePointer((cursor, sampledAt) => {
-    if (!visible || movingCenter || dragging || sampledAt < lastPointerAt) return;
+    if (!visible || dragging || sampledAt < lastPointerAt) return;
     lastPointerAt = sampledAt;
     stopHover();
     if (cursor) hoverTimer = window.setTimeout(() => probe(cursor.x, cursor.y), 0);
@@ -121,7 +90,7 @@ export function bindPointer(stage: () => Stage | undefined) {
   // captured pointer stream owns the gesture, never compatibility mouse events.
   window.addEventListener('mousemove', (event) => {
     lastPointerAt = Date.now();
-    if (!dragging) probe(event.clientX, event.clientY);
+    if (!dragging) probe(event.clientX, event.clientY, true);
   });
   window.addEventListener('pointerdown', (event) => {
     if (!event.isTrusted || dragging || !visible || event.button !== 0 || !body(event)) return;
@@ -166,7 +135,7 @@ export function bindPointer(stage: () => Stage | undefined) {
     if (!dragging) return;
     const click = !dragging.last && event.button === 0 && body(event);
     drop();
-    if (click) stage()?.actor.play();
+    if (click) stage()?.onPress?.('tap');
     probe(event.clientX, event.clientY);
   });
   const cancel = (event: PointerEvent) => {
@@ -175,12 +144,16 @@ export function bindPointer(stage: () => Stage | undefined) {
   window.addEventListener('pointercancel', cancel);
   window.addEventListener('lostpointercapture', cancel);
   window.addEventListener('blur', drop);
-  window.addEventListener('blur', centerDrop);
+  window.addEventListener('contextmenu', (event) => {
+    if (!visible || dragging || !event.isTrusted || !body(event)) return;
+    event.preventDefault();
+    stage()?.onPress?.('controls');
+  });
   native.observe((next, cursor) => {
     visible = next;
     lastPointerAt = Date.now();
     stopHover();
-    centerDrop();
+    delete panel.dataset.near;
     drop();
     change(true);
     if (visible && cursor) hoverTimer = window.setTimeout(() => probe(cursor.x, cursor.y), 0);

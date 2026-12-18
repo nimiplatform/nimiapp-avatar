@@ -11,6 +11,7 @@ import { loadWork, type Performer, type Work } from './work.ts';
 
 export class Stage {
   readonly actor: Performer;
+  onPress?: (action: 'tap' | 'controls') => void;
   readonly renderer = new WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: true });
   readonly camera = new OrthographicCamera(-1, 1, 1, -1, 0.01, 100);
   readonly scene = new Scene();
@@ -24,9 +25,14 @@ export class Stage {
 
   constructor(actor: Performer) {
     this.actor = actor;
-    const sun = new DirectionalLight(0xfff4e7, actor.vrm ? 1.24 : 1.85);
+    const sun = new DirectionalLight(0xfff8f2, actor.vrm ? 1.6 : 1.85);
     sun.position.set(-1, 2, 3);
-    this.scene.add(actor.root, sun, new HemisphereLight(0xfffaff, 0xe3deff, actor.vrm ? 1.26 : 1.9));
+    this.scene.add(actor.root, sun, new HemisphereLight(0xfffaff, 0xe3deff, actor.vrm ? 1.42 : 1.9));
+    if (actor.vrm) {
+      const fill = new DirectionalLight(0xddeaff, 0.38);
+      fill.position.set(3, 1, 2);
+      this.scene.add(fill);
+    }
     this.#observer = new ResizeObserver(() =>
       this.resize(this.canvas.clientWidth, this.canvas.clientHeight),
     );

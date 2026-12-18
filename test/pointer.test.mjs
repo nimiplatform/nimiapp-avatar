@@ -62,7 +62,7 @@ function pointer(t) {
     delete globalThis.document;
     delete globalThis.requestAnimationFrame;
   });
-  const stage = { canvas, hit: t.mock.fn(() => opaque), actor: { play: t.mock.fn() } };
+  const stage = { canvas, hit: t.mock.fn(() => opaque), onPress: t.mock.fn() };
   bindPointer(() => stage);
   const move = (target = under) => dispatch('mousemove', { clientX: 75, clientY: 111, target, buttons: 0 });
   return {
@@ -132,12 +132,13 @@ test('dragging keeps capture across transparent pixels and does not trigger a cl
   p.dispatch('pointermove', { ...start, screenX: 804, buttons: 1 });
   p.dispatch('pointerup', { ...start, screenX: 804 });
   assert.deepEqual(p.calls.slice(0, 3), ['grab', 'move', 'drop']);
-  assert.equal(p.stage.actor.play.mock.callCount(), 0);
+  assert.equal(p.stage.onPress.mock.callCount(), 0);
   p.show(true);
   p.move();
   p.dispatch('pointerdown', start);
   p.dispatch('pointerup', start);
-  assert.equal(p.stage.actor.play.mock.callCount(), 1);
+  assert.equal(p.stage.onPress.mock.callCount(), 1);
+  assert.deepEqual(p.stage.onPress.mock.calls[0].arguments, ['tap']);
 });
 
 test('a same-size canvas crossing DPI boundaries keeps hit coordinates tied to the backing buffer', async (t) => {
@@ -268,7 +269,7 @@ test('a coalesced drag uses pointerup even when the only movement has no pressed
     ['move', 7, 101, -71],
     ['drop', 7],
   ]);
-  assert.equal(p.stage.actor.play.mock.callCount(), 0);
+  assert.equal(p.stage.onPress.mock.callCount(), 0);
 });
 
 test('a release with no intermediate event still moves instead of triggering the actor', (t) => {
@@ -280,7 +281,7 @@ test('a release with no intermediate event still moves instead of triggering the
     ['move', 7, 15, -31],
     ['drop', 7],
   ]);
-  assert.equal(p.stage.actor.play.mock.callCount(), 0);
+  assert.equal(p.stage.onPress.mock.callCount(), 0);
 });
 
 test('only the captured pointer drives the window and every sample is relative to the initial press', (t) => {
@@ -299,7 +300,7 @@ test('only the captured pointer drives the window and every sample is relative t
     ['move', 7, 70, 11],
     ['drop', 7],
   ]);
-  assert.equal(p.stage.actor.play.mock.callCount(), 0);
+  assert.equal(p.stage.onPress.mock.callCount(), 0);
 });
 
 for (const event of ['pointercancel', 'lostpointercapture', 'blur']) {
@@ -313,7 +314,7 @@ for (const event of ['pointercancel', 'lostpointercapture', 'blur']) {
       ['grab', 7],
       ['drop', 7],
     ]);
-    assert.equal(p.stage.actor.play.mock.callCount(), 0);
+    assert.equal(p.stage.onPress.mock.callCount(), 0);
   });
 }
 
@@ -328,7 +329,7 @@ test('returning to the origin still ends a drag and never plays the actor', (t) 
     ['move', 7, 0, 0],
     ['drop', 7],
   ]);
-  assert.equal(p.stage.actor.play.mock.callCount(), 0);
+  assert.equal(p.stage.onPress.mock.callCount(), 0);
 });
 
 test('an untrusted canvas gesture cannot open a native drag', (t) => {
@@ -345,4 +346,50 @@ test('an untrusted canvas gesture cannot open a native drag', (t) => {
     screenY: 130,
   });
   assert.deepEqual(p.commands, []);
+});
+
+test('only a trusted right click on the visible body opens controls and never starts a drag', (t) => {
+  const p = pointer(t);
+  const event = {
+    target: p.canvas,
+    isTrusted: true,
+    button: 2,
+    pointerId: 6,
+    clientX: 80,
+    clientY: 200,
+    preventDefault: t.mock.fn(),
+  };
+  p.dispatch('pointerdown', event);
+  p.dispatch('contextmenu', event);
+  assert.deepEqual(
+    p.stage.onPress.mock.calls.map((c) => c.arguments),
+    [['controls']],
+  );
+  assert.equal(event.preventDefault.mock.callCount(), 1);
+  assert.equal(p.commands.length, 0);
+  p.dispatch('contextmenu', { ...event, isTrusted: false });
+  p.dispatch('contextmenu', { ...event, target: p.controls });
+  p.show(false);
+  p.dispatch('contextmenu', event);
+  p.show(true);
+  p.dispatch('visibility', false);
+  p.dispatch('contextmenu', event);
+  assert.equal(p.stage.onPress.mock.callCount(), 1);
+});
+
+test('dismissing a panel releases a stationary pointer over the new transparent area', (t) => {
+  const p = pointer(t);
+  p.show(false);
+  p.move();
+  assert.deepEqual(p.calls, ['pass']);
+  p.pointAt(p.controls);
+  t.mock.timers.tick(120);
+  assert.equal(p.calls.at(-1), 'interactive');
+  p.pointAt(p.canvas);
+  t.mock.timers.tick(120);
+  assert.equal(p.calls.at(-1), 'pass');
+  p.dispatch('mouseleave');
+  const reads = p.stage.hit.mock.callCount();
+  t.mock.timers.tick(360);
+  assert.equal(p.stage.hit.mock.callCount(), reads);
 });

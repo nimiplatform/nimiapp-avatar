@@ -1,7 +1,17 @@
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { app, BrowserWindow, ipcMain, Menu, protocol, session, webContents } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  Menu,
+  Tray,
+  nativeImage,
+  protocol,
+  session,
+  webContents,
+} from 'electron';
 import { configureNimiElectronAppHostProfile } from '@nimiplatform/kit/shell/electron/host-profile';
 
 declare const __NIMI_ELECTRON_PRODUCTION__: boolean;
@@ -50,6 +60,42 @@ const rendererUrl = developmentRendererUrl || productionRendererUrl;
 const allowedRendererUrls = [rendererUrl];
 let resettingRenderer = false;
 let quitting = false;
+let tray: Tray;
+
+// Independent of the transparent window, so the controls and Nimi Center
+// remain reachable after the user hides the character.
+function installTray() {
+  const icon = nativeImage.createFromPath(path.join(currentDir, 'app-icon.png')).resize({ width: 18 });
+  tray = new Tray(icon);
+  tray.setToolTip('Nimi Avatar');
+  const open = (action: 'controls' | 'center' | 'show') => {
+    const window = BrowserWindow.getAllWindows()[0];
+    if (
+      !window ||
+      window.isDestroyed() ||
+      !isAllowedElectronRendererUrl(window.webContents.getURL(), allowedRendererUrls)
+    )
+      return;
+    if (window.isMinimized()) window.restore();
+    if (action === 'show') {
+      window.showInactive();
+      return;
+    }
+    window.show();
+    window.webContents.send('avatar:menu', action);
+  };
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: '显示桌面伙伴', click: () => open('show') },
+      { label: '控制台', click: () => open('controls') },
+      { label: 'Nimi Center', click: () => open('center') },
+      { type: 'separator' },
+      { label: '隐藏窗口', click: () => BrowserWindow.getAllWindows()[0]?.hide() },
+      { label: '退出 Nimi Avatar', click: () => app.quit() },
+    ]),
+  );
+  if (process.platform === 'win32') tray.on('click', () => open('controls'));
+}
 
 app.setName('Nimi Avatar');
 if (process.platform === 'win32') {
@@ -90,6 +136,7 @@ void app.whenReady().then(async () => {
     );
   });
   await createMainWindow();
+  installTray();
   app.on('activate', () => {
     const panel = BrowserWindow.getAllWindows()[0];
     if (panel) panel.show();
@@ -102,6 +149,7 @@ app.on('window-all-closed', () => {
 });
 app.on('before-quit', () => {
   quitting = true;
+  tray?.destroy();
 });
 
 function resetAccountScopedRenderer(): void {
