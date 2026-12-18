@@ -23,6 +23,7 @@ import {
   createVRMAnimationClip,
   type VRMAnimation,
 } from '@pixiv/three-vrm-animation';
+import { glbMouth } from './glb-mouth.ts';
 import { prepareSpeechFace } from './speech-face.ts';
 
 export interface Work {
@@ -191,7 +192,7 @@ export async function loadWork(work: Work) {
     if (bounds.isEmpty() || !Number.isFinite(bounds.getSize(new Vector3()).length())) {
       throw new Error('作品没有可用的身体几何');
     }
-    return new Performer(loaded.scene, bounds, vrm, clip);
+    return new Performer(loaded.scene, bounds, vrm, clip, vrm ? undefined : glbMouth(loaded));
   } catch (error) {
     VRMUtils.deepDispose(loaded.scene);
     throw error;
@@ -225,10 +226,18 @@ export class Performer {
   #emotion = '';
   #authoredExpressions = new Set<string>();
   #restore = new Map<string, number>();
+  #mouth: ReturnType<typeof glbMouth>;
   #speechFaces = new Map<string, (active: boolean) => void>();
   #suppressed = new Set<string>();
 
-  constructor(root: Group, bounds: Box3, vrm?: VRM, clip?: AnimationClip) {
+  constructor(
+    root: Group,
+    bounds: Box3,
+    vrm?: VRM,
+    clip?: AnimationClip,
+    mouth?: ReturnType<typeof glbMouth>,
+  ) {
+    this.#mouth = mouth;
     this.root = root;
     this.bounds = bounds;
     this.vrm = vrm;
@@ -250,7 +259,7 @@ export class Performer {
       }
     }
     if (vrm && !boundExpression(vrm, 'happy')) this.notices.push('身体未绑定笑容');
-    if (!vrm && clip) this.notices.push('二维作品按烘焙动作播放，无独立语音嘴型');
+    if (!vrm && clip && !mouth) this.notices.push('二维作品没有可用的独立嘴型，播放时会保留原动作');
     for (const key of [...emotions, ...(manager?.mouthExpressionNames ?? [])]) {
       if (clip?.tracks.some((track) => track.name === manager?.getExpressionTrackName(key)))
         this.#authoredExpressions.add(key);
@@ -277,6 +286,7 @@ export class Performer {
   }
 
   stop() {
+    this.#mouth?.restore();
     this.mixer.stopAllAction();
     this.#playing = false;
     this.#restore.clear();
@@ -291,6 +301,7 @@ export class Performer {
     const manager = this.vrm?.expressionManager;
     // Three skips writes on constant keyframe plateaus. Put back the raw
     // inputs before the next mixer step so an overlay never compounds.
+    this.#mouth?.restore();
     for (const [key, weight] of this.#restore) manager?.setValue(key, weight);
     this.#restore.clear();
     this.#elapsed += delta;
@@ -304,6 +315,7 @@ export class Performer {
     }
     const vrm = this.vrm;
     if (!vrm) {
+      if (mouth !== undefined) this.#mouth?.apply(mouth);
       this.onFrame?.(delta, mouth ?? 0, this.#emotion);
       return;
     }
@@ -350,6 +362,7 @@ export class Performer {
   }
 
   dispose() {
+    this.#mouth?.restore();
     for (const swap of this.#speechFaces.values()) swap(false);
     this.mixer.stopAllAction();
     this.mixer.uncacheRoot(this.root);

@@ -285,3 +285,34 @@ test(
     }
   },
 );
+
+test(
+  'a real layered GLB hands every mouth mesh back to its current animation pose',
+  { skip: !process.env.AVATAR_MOUTH_GLB },
+  async (t) => {
+    const actor = await loadWork({ format: 'glb', body: await read(process.env.AVATAR_MOUTH_GLB) });
+    t.after(() => actor.dispose());
+    assert.deepEqual(actor.notices, []);
+    const parts = [];
+    actor.root.traverse((mesh) => {
+      if (mesh.morphTargetDictionary?.jawOpen != null || mesh.morphTargetDictionary?.mouthClose != null)
+        parts.push(mesh);
+    });
+    assert.ok(parts.some((mesh) => mesh.morphTargetDictionary.jawOpen != null));
+    const coordinates = (mesh) =>
+      Array.from({ length: mesh.geometry.attributes.position.count }, (_, i) =>
+        mesh.getVertexPosition(i, new Vector3()).toArray(),
+      );
+    for (const time of [0, 0.89, 1.46]) {
+      actor.play();
+      actor.update(time);
+      const before = parts.map(coordinates);
+      actor.update(0, 0);
+      const closed = parts.map(coordinates);
+      actor.update(0, 1);
+      for (const [index, mesh] of parts.entries()) assert.notDeepEqual(coordinates(mesh), closed[index]);
+      actor.update(0);
+      assert.deepEqual(parts.map(coordinates), before);
+    }
+  },
+);

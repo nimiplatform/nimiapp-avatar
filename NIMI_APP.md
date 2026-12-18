@@ -24,6 +24,6 @@ Nimi manages this app’s private storage for drafts and pending message receipt
 
 Home and local preview open one VRM body, optionally with its matching LINEAR listening VRMA, or a layered GLB with a Listening motion. On VRM bodies with lip sync, the mouth follows speech during playback. When speech ends or you interrupt it, the mouth returns to the current pose. Expressions such as a smile pause during speech if the model cannot separate them from the mouth.
 
-The 2D motion is baked, so its mouth cannot follow a live voice. Preview does not change a partner's saved work. Live2D is not included. Window controls are currently in Chinese.
+Layered GLB characters can follow speech with a working `jawOpen` shape and an optional `mouthClose` shape for the lips. Without usable mouth controls they retain their original animation. Preview does not change a partner's saved work. Live2D is not included. Window controls are currently in Chinese.
 
 If no partner appears, check the connection in Nimi Center and reselect the app from Home. Check microphone permissions in system settings. For help, see [Nimi Avatar issues](https://github.com/nimiplatform/nimiapp-avatar/issues).
