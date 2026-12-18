@@ -24,7 +24,7 @@ import {
   type VRMAnimation,
 } from '@pixiv/three-vrm-animation';
 import { glbMouth } from './glb-mouth.ts';
-import { prepareSpeechFace } from './speech-face.ts';
+import { prepareBlinkFace, prepareSpeechFace } from './speech-face.ts';
 
 export interface Work {
   body: ArrayBuffer;
@@ -260,6 +260,7 @@ export class Performer {
   #restore = new Map<string, number>();
   #mouth: ReturnType<typeof glbMouth>;
   #speechFaces = new Map<string, (active: boolean) => void>();
+  #blinkFaces = new Map<string, (active: boolean) => void>();
   #suppressed = new Set<string>();
 
   constructor(
@@ -282,9 +283,17 @@ export class Performer {
     const vowel = manager?.getExpression('aa');
     if (vrm && (!vowel || !boundExpression(vrm, 'aa'))) this.mouthNotice = '身体不支持语音嘴型。';
     else if (vowel) {
+      const blink = manager?.getExpression('blink');
       for (const key of emotions) {
         const expression = manager?.getExpression(key);
-        if (!expression || expression.overrideMouth === 'none') continue;
+        if (!expression) continue;
+        if (expression.overrideMouth === 'none') {
+          if (blink && expression.overrideBlink === 'none') {
+            const protect = prepareBlinkFace(expression, blink, vowel);
+            if (protect) this.#blinkFaces.set(key, protect);
+          }
+          continue;
+        }
         const swap = prepareSpeechFace(expression, vowel);
         if (swap) this.#speechFaces.set(key, swap);
         else this.#suppressed.add(key);
@@ -378,6 +387,7 @@ export class Performer {
         const authored = this.#playing && this.#authoredExpressions.has(key);
         const selected = this.#emotion === key;
         this.#speechFaces.get(key)?.(mouth !== undefined && (authored || selected));
+        this.#blinkFaces.get(key)?.(selected && !authored);
         const conflict = mouth !== undefined && this.#suppressed.has(key);
         if (authored && !conflict) continue;
         const expression = manager.getExpression(key);
@@ -408,6 +418,7 @@ export class Performer {
   dispose() {
     this.#mouth?.restore();
     for (const swap of this.#speechFaces.values()) swap(false);
+    for (const protect of this.#blinkFaces.values()) protect(false);
     this.mixer.stopAllAction();
     this.mixer.uncacheRoot(this.root);
     VRMUtils.deepDispose(this.root);

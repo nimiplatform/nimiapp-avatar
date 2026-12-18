@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { PNG } from 'pngjs';
-import { Mesh, Quaternion, Vector3 } from 'three';
+import { BufferGeometry, Float32BufferAttribute, Mesh, Quaternion, Vector3 } from 'three';
+import { VRMExpression, VRMExpressionMorphTargetBind } from '@pixiv/three-vrm';
+import { prepareBlinkFace } from '../src/speech-face.ts';
 import { loadWork } from '../src/work.ts';
 import { createCat } from '../src/cat.ts';
 
@@ -385,5 +387,120 @@ test(
     t.after(() => actor.dispose());
     assert.equal(actor.canSmile, false);
     assert.match(actor.mouthNotice, /嘴型/);
+  },
+);
+
+test('an additive blink uses only a verified local eye shape and respects binary closure', () => {
+  // Three unrelated vertices represent a lid, a lip and a brow.
+  const geometry = new BufferGeometry();
+  const shape = (lid, lip, brow) => new Float32BufferAttribute([0, lid, 0, lip, 0, 0, 0, brow, 0], 3);
+  geometry.setAttribute('position', shape(0, 0, 0));
+  geometry.morphTargetsRelative = true;
+  const positions = geometry.morphAttributes.position = [
+    shape(-0.005, 0.003, 0.002), shape(-0.005, 0, 0), shape(-0.01, 0, 0), shape(0, 0.004, 0),
+  ];
+  const mesh = new Mesh(geometry);
+  mesh.morphTargetDictionary = { face_ALL_Cheer: 0, face_EYE_Cheer: 1, lids: 2, vowel: 3 };
+  const expression = (name, index) => {
+    const result = new VRMExpression(name);
+    result.addBind(new VRMExpressionMorphTargetBind({ primitives: [mesh], index, weight: 1 }));
+    return result;
+  };
+  const smile = expression('happy', 0), blink = expression('blink', 2), aa = expression('aa', 3);
+  const prepare = () => prepareBlinkFace(smile, blink, aa);
+  const overlay = prepare();
+  assert.ok(overlay);
+  smile.weight = 0.6;
+  const apply = (amount, enabled = true) => {
+    blink.weight = amount;
+    overlay(enabled);
+    smile.clearAppliedWeight();
+    smile.applyWeight();
+    assert.equal(mesh.morphTargetInfluences[0], 0.6);
+    return mesh.morphTargetInfluences[1];
+  };
+  assert.equal(apply(0.5), -0.3);
+  assert.equal(apply(0.5), -0.3);
+  assert.equal(apply(1, false), 0);
+  blink.isBinary = true;
+  assert.equal(apply(0.5), 0);
+  assert.equal(apply(0.6), -0.6);
+  assert.equal(apply(0), 0);
+  assert.equal(smile.binds.length, 1);
+
+  for (const invalid of [shape(0.005, 0, 0), shape(-0.005, 0.001, 0), shape(0, 0, 0.002)]) {
+    positions[1] = invalid;
+    assert.equal(prepare(), undefined);
+  }
+  positions[1] = shape(-0.005, 0, 0);
+  positions[2] = shape(0.01, 0, 0);
+  assert.equal(prepare(), undefined, 'opening the eye is not a second closure');
+});
+
+const { AVATAR_ADDITIVE_VRM, AVATAR_GAZE_VRMA, AVATAR_AUTHORED_SMILE_VRMA } = process.env;
+test(
+  'a local smile cannot double a blink on an additive face while speaking',
+  { skip: !AVATAR_ADDITIVE_VRM || !AVATAR_GAZE_VRMA },
+  async (t) => {
+    const actor = await loadWork({
+      format: 'vrm', body: await read(AVATAR_ADDITIVE_VRM), motion: await read(AVATAR_GAZE_VRMA),
+    });
+    t.after(() => actor.dispose());
+    const { check, localLip } = face(actor.vrm);
+    const binding = actor.vrm.expressionManager.getExpression('blink').binds[0];
+    const lash = binding.primitives.find((mesh) => mesh.material.name?.includes('FaceEyelash'));
+    assert.ok(lash);
+    const indices = [...new Set(lash.geometry.index.array)];
+    const vertices = () => indices.map((i) => lash.getVertexPosition(i, new Vector3()));
+    const eyes = () => ['leftEye', 'rightEye'].map((eye) =>
+      actor.vrm.humanoid.getRawBoneNode(eye).getWorldQuaternion(new Quaternion()).toArray(),
+    );
+    actor.play();
+    actor.update(2.31, 0.75);
+    const closed = vertices();
+    const gaze = eyes();
+    const unsmiling = localLip();
+    actor.setEmotion('happy');
+    for (const sample of [0.75, 0, undefined, 0.75]) {
+      actor.update(0, sample);
+      check(0.46, sample ?? 0, 1);
+      const posed = vertices();
+      const error = Math.max(...posed.map((point, i) => point.distanceTo(closed[i])));
+      assert.ok(error < 1e-5, 'extra eyelash movement ' + error * 1000 + ' mm');
+      assert.deepEqual(eyes(), gaze);
+    }
+    const smiling = localLip();
+    assert.ok(unsmiling.distanceTo(smiling) > 0.001);
+    actor.update(0.3, 0.75);
+    check(0.46, 0.75, 0);
+    assert.ok(smiling.distanceTo(localLip()) < 1e-6);
+    const open = vertices();
+    actor.setEmotion('');
+    actor.update(0, 0.75);
+    assert.ok(vertices().some((p, i) => p.distanceTo(open[i]) > 0.001));
+    actor.play();
+    actor.update(2.31, 0.75);
+    assert.ok(vertices().every((p, i) => p.distanceTo(closed[i]) < 1e-5));
+  },
+);
+
+test(
+  'a selected emotion leaves authored smile and blink curves untouched',
+  { skip: !AVATAR_ADDITIVE_VRM || !AVATAR_AUTHORED_SMILE_VRMA },
+  async (t) => {
+    const actor = await loadWork({
+      format: 'vrm', body: await read(AVATAR_ADDITIVE_VRM), motion: await read(AVATAR_AUTHORED_SMILE_VRMA),
+    });
+    t.after(() => actor.dispose());
+    const manager = actor.vrm.expressionManager;
+    const reference = manager.getExpression('happy').binds[0];
+    actor.play();
+    actor.update(2.31, 0.7);
+    assert.equal(actor.canSmile, false);
+    const before = reference.primitives.map((mesh) => mesh.morphTargetInfluences.slice());
+    actor.setEmotion('happy');
+    actor.update(0, 0.7);
+    face(actor.vrm).check(0.55, 0.7, 1);
+    assert.deepEqual(reference.primitives.map((mesh) => mesh.morphTargetInfluences), before);
   },
 );
