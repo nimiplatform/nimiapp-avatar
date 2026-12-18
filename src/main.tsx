@@ -30,6 +30,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import { UnconfirmedSubmission } from './conversation.ts';
 import { Companion, emptyView, type View } from './session.ts';
 import { captionLines, latestReadableId } from './captions.ts';
 import { callStatus, speechAction, type CallLimit } from './call.ts';
@@ -73,6 +74,16 @@ function Panel({ view }: { view: View }) {
   const transcript = useRef<HTMLDivElement>(null);
   const { chat, display, preview, recording, call } = view;
   const { projection, pending } = chat;
+  const conversation = companion.chat;
+  const [receiptIssue, setReceiptIssue] = useState('');
+  const runChat = (operation?: Promise<void>) => {
+    setReceiptIssue('');
+    void operation?.catch((error) => {
+      if (conversation !== companion.chat) return;
+      if (error instanceof UnconfirmedSubmission) setReceiptIssue(error.message);
+      else companion.report(error);
+    });
+  };
   const speech = call && speechAction(call);
   const turn = projection?.state.textTurnId;
   const latest = latestReadableId(projection);
@@ -105,6 +116,7 @@ function Panel({ view }: { view: View }) {
 
   useLayoutEffect(() => {
     setMore(false);
+    setReceiptIssue('');
     setConfirm(null);
     setUpload(null);
     setHistory(false);
@@ -500,9 +512,10 @@ function Panel({ view }: { view: View }) {
               {pending && !chat.sending && (
                 <div className="notice">
                   <p>待核对 · {pending.text}</p>
+                  {receiptIssue && <small role="alert">{receiptIssue}</small>}
                   <div className="row">
-                    <button onClick={() => run(companion.chat?.reconcile(false))}>只查回执</button>
-                    <button onClick={() => run(companion.chat?.reconcile(true))}>按原请求继续</button>
+                    <button onClick={() => runChat(conversation?.reconcile(false))}>只查回执</button>
+                    <button onClick={() => runChat(conversation?.reconcile(true))}>按原请求继续</button>
                   </div>
                   <small>若之前未收到，继续会实际发送，可能产生费用。</small>
                 </div>
@@ -656,9 +669,12 @@ function Panel({ view }: { view: View }) {
                     <button
                       className="primary"
                       disabled={recording !== 'recording'}
-                      onClick={() =>
-                        run(companion.input?.finish((text, signal) => companion.chat!.send(text, signal)))
-                      }
+                      onClick={() => {
+                        if (conversation && companion.chat === conversation)
+                          runChat(
+                            companion.input?.finish((text, signal) => conversation.send(text, signal)),
+                          );
+                      }}
                     >
                       <AudioLines />
                       {recording === 'recording'
@@ -674,10 +690,11 @@ function Panel({ view }: { view: View }) {
                 </>
               ) : confirm === 'call' ? null : (
                 <>
+                  {chat.refusal && <small role="alert">{chat.refusal}</small>}
                   <form
                     onSubmit={(event) => {
                       event.preventDefault();
-                      run(companion.chat?.send());
+                      runChat(conversation?.send());
                     }}
                   >
                     <input
@@ -685,7 +702,7 @@ function Panel({ view }: { view: View }) {
                       aria-label="消息"
                       value={chat.text}
                       disabled={inputDisabled}
-                      onChange={(event) => companion.chat?.edit(event.target.value)}
+                      onChange={(event) => conversation?.edit(event.target.value)}
                     />
                     <button
                       className="primary"

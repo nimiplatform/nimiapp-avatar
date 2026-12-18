@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { asNimiError, createNimiError } from '@nimiplatform/sdk/types';
+import { VoiceInput } from '../src/capture.ts';
 import { Companion } from '../src/session.ts';
 import { captionLines, latestReadableId } from '../src/captions.ts';
 import { callStatus, speechAction } from '../src/call.ts';
@@ -2057,4 +2059,286 @@ test('a revoked session during exact verification never triggers another command
     ['activate', 'd2'],
     ['poll', 'd2'],
   ]);
+});
+
+function admissionTest(t, send, initial = '') {
+  const r = receiverTest(t);
+  const saved = new Map();
+  const writes = [];
+  r.client.storage.readJson = async (path) => ({
+    value: structuredClone(saved.get(path) ?? { version: 1, draft: initial, submission: null }),
+  });
+  r.client.storage.writeJson = async (path, value) => {
+    writes.push(structuredClone(value));
+    saved.set(path, structuredClone(value));
+    return { value };
+  };
+  r.client.conversation.send = t.mock.fn(send);
+  return {
+    ...r,
+    writes,
+    get submitted() {
+      return r.client.conversation.send.mock.calls;
+    },
+  };
+}
+
+for (const [reasonCode, message] of [
+  ['AGENT_BUSY', /伙伴.*忙/],
+  ['agent-busy', /伙伴.*忙/],
+  ['AI_CONFIG_NOT_FOUND', /Nimi Home/],
+  ['ai-config-not-found', /Nimi Home/],
+]) {
+  test(
+    'a first-send refusal releases only that request and leaves the draft editable: ' + reasonCode,
+    async (t) => {
+      let refused = true;
+      const r = admissionTest(t, async () => {
+        if (refused)
+          throw Object.assign(Error('private transport details'), { reasonCode, retryable: true });
+        return { turnId: 'admitted' };
+      });
+      await turn();
+      const chat = r.companion.chat;
+      chat.edit('  保留前后空格  ');
+      await chat.send();
+      assert.equal(r.state().chat.pending, null);
+      assert.equal(r.state().chat.text, '  保留前后空格  ');
+      assert.match(r.state().chat.refusal, message);
+      assert.match(r.state().chat.refusal, /未发送/);
+      assert.doesNotMatch(r.state().chat.refusal, /private/);
+      assert.equal(r.writes.at(-1).submission, null);
+      assert.equal(r.writes.at(-1).draft, '  保留前后空格  ');
+      await chat.refresh();
+      await r.poll();
+      assert.equal(r.submitted.length, 1);
+      const firstId = r.submitted[0].arguments[0].requestId;
+      refused = false;
+      chat.edit('已编辑');
+      assert.equal(r.state().chat.refusal, undefined);
+      await chat.send();
+      assert.equal(r.submitted.length, 2);
+      assert.notEqual(r.submitted[1].arguments[0].requestId, firstId);
+      assert.equal(r.state().chat.text, '');
+      assert.equal(r.writes.at(-1).submission, null);
+      assert.equal(r.writes.at(-1).draft, '');
+    },
+  );
+}
+
+test('a late known refusal never clobbers edits made during the original send', async (t) => {
+  const gate = Promise.withResolvers();
+  const r = admissionTest(t, () => gate.promise);
+  await turn();
+  const chat = r.companion.chat;
+  chat.edit('原问题');
+  const result = chat.send();
+  await turn();
+  chat.edit('新修改');
+  gate.reject(createNimiError({ reasonCode: 'AGENT_BUSY' }));
+  await result;
+  assert.equal(r.state().chat.pending, null);
+  assert.equal(r.state().chat.text, '新修改');
+  assert.equal(r.writes.at(-1).draft, '新修改');
+  assert.equal(r.writes.at(-1).submission, null);
+});
+
+test('a rejected recording keeps the current draft, restores the transcript and never sends it on recall', async (t) => {
+  const r = admissionTest(
+    t,
+    async () => {
+      throw { reasonCode: 'agent-busy' };
+    },
+    '原文',
+  );
+  await turn();
+  const chat = r.companion.chat;
+  const signal = new AbortController();
+  await chat.send('转写', signal.signal);
+  assert.deepEqual(r.submitted[0].arguments[0].parts, [{ kind: 'text', text: '转写' }]);
+  assert.equal(r.state().chat.text, '原文 转写');
+  assert.match(r.state().chat.refusal, /追加.*草稿/);
+  assert.equal(r.state().chat.pending, null);
+  assert.equal(r.writes.at(-1).draft, '原文 转写');
+  assert.equal(r.writes.at(-1).submission, null);
+  assert.ok(!r.writes.some((w) => w.submission && w.draft === '原文 转写'));
+  r.switch();
+  r.successor.resolve(r.next);
+  await r.poll();
+  assert.equal(r.state().chat.text, '原文 转写');
+  assert.equal(r.state().chat.pending, null);
+  assert.equal(r.submitted.length, 1);
+});
+
+test('a cancel before admission preserves the draft without submitting a late transcript', async (t) => {
+  const r = slowDraft(t);
+  const c = new AbortController();
+  r.client.conversation.send = t.mock.fn();
+  await turn();
+  const chat = r.companion.chat;
+  chat.edit('保留');
+  const result = chat.send('已取消', c.signal);
+  c.abort();
+  r.gate.resolve();
+  await result;
+  assert.equal(r.client.conversation.send.mock.callCount(), 0);
+  assert.equal(r.state().chat.text, '保留');
+  assert.equal(r.state().chat.pending, null);
+  assert.equal(r.saved().draft, '保留');
+  assert.equal(r.saved().submission, null);
+});
+
+test('a delayed refusal for one partner never inserts voice text into a different binding', async (t) => {
+  const gate = Promise.withResolvers();
+  const r = admissionTest(t, () => gate.promise);
+  await turn();
+  const old = r.companion.chat;
+  old.edit('旧问题');
+  const result = old.send('旧录音', new AbortController().signal);
+  await turn();
+  r.client.agents.listReferences = async () => [
+    { agentHandle: 'partner', agentBinding: 'agent_binding_' + 'y'.repeat(43) },
+  ];
+  r.switch();
+  r.successor.resolve(r.next);
+  await r.poll();
+  r.companion.chat.edit('新伙伴的草稿');
+  gate.reject({ reasonCode: 'AGENT_BUSY' });
+  await result;
+  assert.equal(r.state().chat.text, '新伙伴的草稿');
+  assert.equal(r.state().chat.pending, null);
+  assert.equal(r.state().chat.refusal, undefined);
+  assert.equal(r.submitted.length, 1);
+});
+
+for (const [label, error] of [
+  ['unstructured text', Error('AGENT_BUSY: not a receipt')],
+  ['inferred reason', asNimiError(Error('AI_CONFIG_NOT_FOUND: message only'))],
+  ['generic code', { code: 'AGENT_BUSY' }],
+  [
+    'unknown outcome',
+    {
+      reasonCode: 'AGENT_BUSY',
+      interruption: { cause: 'unspecified', resubmitDisposition: 'outcome-uncertain' },
+    },
+  ],
+  ['unknown local', { reasonCode: 'agent-busy', details: { route: 'local', outcomeStatus: 'unknown' } }],
+  ['unavailable', { reasonCode: 'AI_PROVIDER_UNAVAILABLE' }],
+]) {
+  test('a prior unknown still owns its request after another refusal: ' + label, async (t) => {
+    let first = true;
+    const r = admissionTest(t, async () => {
+      if (first) throw error;
+      throw { reasonCode: 'agent-busy' };
+    });
+    await turn();
+    const chat = r.companion.chat;
+    chat.edit('仅此一次');
+    await assert.rejects(chat.send(), /核对/);
+    const id = r.submitted[0].arguments[0].requestId;
+    first = false;
+    await assert.rejects(chat.reconcile(false), /无法确认/);
+    assert.equal(r.submitted.length, 1);
+    await assert.rejects(chat.reconcile(true), /无法确认/);
+    assert.equal(r.submitted.length, 2);
+    assert.equal(r.submitted[1].arguments[0].requestId, id);
+    assert.equal(r.state().chat.pending.requestId, id);
+    assert.equal(r.writes.at(-1).submission.requestId, id);
+    assert.equal(r.state().chat.refusal, undefined);
+  });
+}
+
+function recordingFor(r, transcribeVoice) {
+  const capture = new VoiceInput(
+    {
+      start: async () => ({ status: 'recording' }),
+      finish: async () => ({ status: 'recorded', mimeType: 'audio/wav', bytes: Uint8Array.of(2) }),
+      cancel: async () => {},
+    },
+    { transcribeVoice },
+    { agentHandle: 'partner', conversationAnchorId: 'home' },
+    () => {},
+  );
+  r.companion.input = capture;
+  return capture;
+}
+
+test('hiding before transcription returns discards it without sending or appending', async (t) => {
+  const r = admissionTest(t, async () => assert.fail('no send'), '独立草稿');
+  await turn();
+  const chat = r.companion.chat,
+    gate = Promise.withResolvers();
+  const capture = recordingFor(r, () => gate.promise);
+  await capture.start();
+  const result = capture.finish((text, signal) => chat.send(text, signal));
+  await turn();
+  r.companion.visible(false);
+  gate.resolve({ text: '取消文字' });
+  await result;
+  r.companion.visible(true);
+  assert.equal(r.state().chat.text, '独立草稿');
+  assert.equal(r.state().chat.pending, null);
+  assert.equal(r.submitted.length, 0);
+});
+
+test('hiding after send preserves a refused transcript only for its original conversation', async (t) => {
+  const gate = Promise.withResolvers();
+  const r = admissionTest(t, () => gate.promise);
+  await turn();
+  const chat = r.companion.chat;
+  const capture = recordingFor(r, async () => ({ text: '录音文字' }));
+  await capture.start();
+  const result = capture.finish((text, signal) => chat.send(text, signal));
+  await turn();
+  assert.equal(r.submitted.length, 1);
+  r.companion.visible(false);
+  gate.reject({ reasonCode: 'AI_CONFIG_NOT_FOUND' });
+  await result;
+  r.companion.visible(true);
+  await r.poll();
+  assert.equal(r.state().chat.text, '录音文字');
+  assert.match(r.state().chat.refusal, /未发送.*转写.*Nimi Home/);
+  assert.equal(r.state().chat.pending, null);
+  assert.equal(r.writes.at(-1).draft, '录音文字');
+  assert.equal(r.writes.at(-1).submission, null);
+  assert.equal(r.submitted.length, 1);
+});
+
+test('a failed preparation cannot erase a transcript or masquerade as a busy response', async (t) => {
+  const r = admissionTest(t, async () => assert.fail('no send'), '原有内容');
+  await turn();
+  const write = r.client.storage.writeJson;
+  r.client.storage.writeJson = async () => {
+    throw { reasonCode: 'agent-busy' };
+  };
+  const chat = r.companion.chat;
+  await chat.send('已转写', new AbortController().signal);
+  assert.equal(r.submitted.length, 0);
+  assert.equal(r.state().chat.pending, null);
+  assert.equal(r.state().chat.text, '原有内容 已转写');
+  assert.match(r.state().chat.refusal, /未发送.*重试保存/);
+  assert.doesNotMatch(r.state().chat.refusal, /忙/);
+  assert.equal(r.state().chat.unsaved, true);
+  r.client.storage.writeJson = write;
+  await chat.refresh();
+  assert.equal(r.writes.at(-1).draft, '原有内容 已转写');
+  assert.equal(r.writes.at(-1).submission, null);
+  assert.equal(r.submitted.length, 0);
+});
+
+test('a transcript recovered alongside a newer draft keeps its owner and only the spoken part reached Send', async (t) => {
+  const gate = Promise.withResolvers();
+  const r = admissionTest(t, () => gate.promise, '原文字');
+  await turn();
+  const chat = r.companion.chat;
+  const sending = chat.send('转写内容', new AbortController().signal);
+  await turn();
+  chat.edit('更新后的文字');
+  gate.reject({ reasonCode: 'AGENT_BUSY' });
+  await sending;
+  assert.equal(r.state().chat.text, '更新后的文字 转写内容');
+  assert.equal(r.writes.at(-1).draft, '更新后的文字 转写内容');
+  assert.equal(r.writes.at(-1).submission, null);
+  assert.deepEqual(r.submitted[0].arguments[0].parts, [{ kind: 'text', text: '转写内容' }]);
+  assert.equal(r.submitted.length, 1);
 });

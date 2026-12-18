@@ -1,4 +1,6 @@
 import {
+  AgentSubmissionSaveError,
+  agentSubmissionRejection,
   createAgentComposerPersistence,
   observeLocalAppConversation,
   reconcileAgentSubmission,
@@ -8,6 +10,8 @@ import {
 } from '@nimiplatform/kit/features/chat/headless';
 import type { NimiAppRuntimeClient } from '@nimiplatform/sdk/app';
 
+export class UnconfirmedSubmission extends Error {}
+
 export interface Chat {
   projection?: CanonicalConversationProjection;
   text: string;
@@ -16,6 +20,7 @@ export interface Chat {
   saving: boolean;
   unsaved: boolean;
   sending: boolean;
+  refusal?: string;
 }
 export function newChat(): Chat {
   return { text: '', status: 'loading', saving: false, sending: false, unsaved: false, pending: null };
@@ -110,12 +115,22 @@ export class Conversation {
     await this.#persistence.ready;
   }
 
-  edit(text: string) {
-    if (this.#closed) return;
+  #setDraft(text: string) {
     this.#draft.current = text;
     this.#draft.revision++;
-    this.#patch({ text });
+    this.#patch({ text, refusal: undefined });
+  }
+
+  edit(text: string) {
+    if (this.#closed) return;
+    this.#setDraft(text);
     this.#change();
+  }
+
+  #retainTranscript(text: string) {
+    const previous = this.#draft.current;
+    this.#setDraft(previous ? previous + ' ' + text : text);
+    return previous ? '转写已追加到草稿末尾，请核对全部文字。' : '转写已放回草稿。';
   }
 
   async refresh() {
@@ -129,7 +144,7 @@ export class Conversation {
     const store = this.#persistence;
     if (!store || this.#state.status !== 'ready') throw new Error('对话尚未准备好，请稍后再试');
     if (this.#state.pending) throw new Error('请先核对上一条消息');
-    this.#patch({ sending: true });
+    this.#patch({ sending: true, refusal: undefined });
     const revision = this.#draft.revision;
     const pending = {
       requestId: crypto.randomUUID(),
@@ -139,22 +154,48 @@ export class Conversation {
     };
     try {
       this.#preparing = store.prepare(pending, { textRevision: signal ? -1 : revision });
-      await this.#preparing;
+      try {
+        await this.#preparing;
+      } catch (error) {
+        if (!(error instanceof AgentSubmissionSaveError)) throw error;
+        if (this.#closed || signal?.aborted || !this.#owner.isCurrent()) return;
+        const kept = signal ? this.#retainTranscript(value) : '';
+        this.#patch({ refusal: '未发送。' + kept + '请先重试保存草稿。' });
+        return;
+      }
       this.#preparing = undefined;
       if (signal?.aborted || !this.#visible() || this.#closed) {
         await store.acknowledge(pending.requestId);
         return;
       }
-      if (!signal && revision === this.#draft.revision) this.edit('');
+      const clearSubmittedText = () => {
+        if (!signal && revision === this.#draft.revision && !this.#closed) this.#setDraft('');
+      };
       try {
         await this.#client.conversation.send({
           ...this.#scope,
           requestId: pending.requestId,
           parts: [{ kind: 'text', text: value }],
         });
-      } catch {
-        throw new Error('尚未确认发送结果。请核对回执，避免重复发送');
+      } catch (error) {
+        const refusal = agentSubmissionRejection(error);
+        if (refusal) {
+          if (this.#closed || !this.#owner.isCurrent()) return;
+          // Clear the submission and retain any transcript in a single Kit
+          // write. A newer typed draft always wins over the original input.
+          const kept = signal ? this.#retainTranscript(value) : '';
+          const guidance =
+            refusal === 'AGENT_BUSY'
+              ? '伙伴正忙，请稍后再发送。'
+              : '请先在 Nimi Home 配置伙伴的对话模型，再发送。';
+          this.#patch({ refusal: '未发送。' + kept + guidance });
+          await store.acknowledge(pending.requestId);
+          return;
+        }
+        clearSubmittedText();
+        throw new UnconfirmedSubmission('尚未确认发送结果。请核对回执，避免重复发送。');
       }
+      clearSubmittedText();
       await store.acknowledge(pending.requestId);
     } finally {
       this.#preparing = undefined;
@@ -175,8 +216,10 @@ export class Conversation {
         submission: pending,
         sendIfMissing,
         isCurrent: () => !this.#closed && this.#visible(),
+      }).catch(() => {
+        throw new UnconfirmedSubmission('仍无法确认原请求是否已接收。请稍后再查回执。');
       });
-      if (!confirmed) throw new Error('最近的记录里没有找到该消息，仍无法确认是否已接收');
+      if (!confirmed) throw new UnconfirmedSubmission('最近的记录里没有找到该消息，仍无法确认是否已接收。');
       await this.#persistence?.acknowledge(pending.requestId);
       await this.#observation?.refresh();
     } finally {

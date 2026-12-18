@@ -4,7 +4,7 @@ Select a partner in Nimi Home or Zhiyu and choose Nimi Avatar for the desktop. R
 
 Drag the character to move it. On a multi-display desktop, choose **移到下一块屏幕** in the menu to move the window to the next display. Click it to play a listening motion when available. In the menu, adjust size, keep the window above others, mute this window or ask the partner to stay quiet across display apps. Hiding stops capture and playback. Reopen from Home to recall the selected partner.
 
-Type a message or choose Record, then finish to transcribe and send. Cancel discards unfinished input. If your microphone disconnects while recording, the app discards that recording and keeps your text draft. To transcribe a recording up to 6 MiB, choose 转写录音文件 in the menu. Review the draft and send it when ready. Speech, transcription and AI replies can use cloud services and incur charges. An explicit read-aloud request applies only to this window. Check an uncertain send before trying to continue it.
+Type a message or choose Record, then finish to transcribe and send. Cancel discards unfinished input. If your microphone disconnects while recording, the app discards that recording and keeps your text draft. To transcribe a recording up to 6 MiB, choose 转写录音文件 in the menu. Review the draft and send it when ready. Speech, transcription and AI replies can use cloud services and incur charges. An explicit read-aloud request applies only to this window. If the partner is busy or has no model configured, your message stays editable. A refused voice transcript is appended to any existing draft. Review all the text before sending. If delivery is uncertain, check the receipt before continuing the original request.
 
 ## Voice calls
 
