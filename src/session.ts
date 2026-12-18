@@ -91,6 +91,7 @@ interface StopReceipt {
 
 export class Companion {
   stage?: Stage;
+  onReleased?: (lastView: View) => void;
   chat?: Conversation;
   input?: VoiceInput;
   call?: Call;
@@ -268,6 +269,14 @@ export class Companion {
         this.#speech(next, client);
       } else if (target) {
         this.#recheck = undefined;
+        if (
+          current &&
+          next.state === 'released' &&
+          next.displayId === current.displayId &&
+          !this.#lastVisibility &&
+          !this.#awaitingRecall
+        )
+          this.onReleased?.(this.#view);
         await this.#retire(scope, target);
       }
     } catch (error) {

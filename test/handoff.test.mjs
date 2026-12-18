@@ -130,6 +130,44 @@ function receiverTest(t, onRelease, work = { format: 'self', hasMotion: false })
   };
 }
 
+test('only an external release for the current display offers to dismiss the idle window', async (t) => {
+  const r = receiverTest(t);
+  await turn();
+  const current = r.state();
+  const released = t.mock.fn();
+  r.companion.onReleased = released;
+  const receive = r.client.embodiment.receive;
+  r.client.embodiment.receive = async (input) =>
+    input.action === 'poll' ? { state: 'released', displayId: input.displayId } : receive(input);
+  await r.poll();
+  assert.equal(released.mock.callCount(), 1);
+  assert.equal(released.mock.calls[0].arguments[0], current);
+  assert.equal(r.state().display, undefined);
+  assert.deepEqual(r.actions.at(-1), { action: 'release', displayId: 'd1' });
+  await r.poll();
+  assert.equal(released.mock.callCount(), 1);
+});
+
+for (const reason of ['different grant', 'idle', 'stop', 'disconnected']) {
+  test('keep the picker after ' + reason, async (t) => {
+    const r = receiverTest(t);
+    await turn();
+    r.companion.onReleased = t.mock.fn();
+    if (reason === 'stop') await r.companion.stop();
+    else if (reason === 'disconnected') r.lifetime.abort();
+    else {
+      const receive = r.client.embodiment.receive;
+      r.client.embodiment.receive = async (input) =>
+        input.action === 'poll'
+          ? { state: reason === 'idle' ? 'idle' : 'released', displayId: 'other' }
+          : receive(input);
+      await r.poll();
+    }
+    assert.equal(r.companion.onReleased.mock.callCount(), 0);
+    assert.equal(r.state().display, undefined);
+  });
+}
+
 test('same partner recall prepares new work before releasing the old display and marking visible', async (t) => {
   const r = receiverTest(t);
   await turn();

@@ -144,6 +144,26 @@ for (const neighbor of [
   });
 }
 
+test('the idle window only hides when unfocused, without a drag or its controls', (t) => {
+  const { panel, send, messages } = windowTest(t, [primary]);
+  panel.isFocused = () => true;
+  panel.getChildWindows = () => [];
+  send('hide-idle');
+  panel.isFocused = () => false;
+  panel.getChildWindows = () => [{}];
+  send('hide-idle');
+  panel.getChildWindows = () => [];
+  send('grab', {}, 7);
+  send('hide-idle');
+  send('drop', {}, 7);
+  send('hide-idle', { senderFrame: {} });
+  assert.equal(panel.isVisible(), true);
+  send('hide-idle');
+  assert.deepEqual(messages, [true, true, true, false]);
+  panel.showInactive();
+  assert.equal(messages.at(-1), true);
+});
+
 test('wake and unlock are independent and neither restores a user-hidden window', (t) => {
   const { send, panel, ignored, messages } = windowTest(t, [primary]);
   send('pass');

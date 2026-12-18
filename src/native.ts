@@ -9,6 +9,7 @@ declare global {
           | 'interactive'
           | 'pass'
           | 'hide'
+          | 'hide-idle'
           | 'recall'
           | 'pin'
           | 'unpin'

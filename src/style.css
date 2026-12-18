@@ -547,7 +547,25 @@ header button:hover,
 .latest {
   overflow-anchor: none;
   line-height: 1.55;
-  max-height: calc(round(down, 18vh, 1lh) + 28px);
+  /* Two bubbles need both insets, borders and their gap in addition to the lines. */
+  padding-block: 6px;
+  max-height: min(31vh, round(down, 18vh, 1lh) + 59px);
+}
+.latest[data-scrollable] {
+  pointer-events: auto;
+}
+.captions ::-webkit-scrollbar {
+  width: 8px;
+  background: transparent;
+}
+.captions ::-webkit-scrollbar-thumb {
+  border-radius: 8px;
+  border: 1px solid var(--edge);
+  background: #47605ab8;
+  min-height: 30px;
+}
+.captions ::-webkit-scrollbar-thumb:hover {
+  background: var(--accent);
 }
 .history {
   max-height: 36vh;

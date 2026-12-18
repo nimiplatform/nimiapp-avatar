@@ -255,6 +255,7 @@ test('a same-size canvas crossing DPI boundaries keeps hit coordinates tied to t
   stage.renderer.alpha = 255;
   stage.portrait(true);
   assert.equal(stage.hit(5.5, 100), true, 'upper outline');
+  assert.equal(stage.hit(5.5, 250), false, 'faded hair at the side edge');
   assert.equal(stage.hit(5.5, 444), false, 'faded sleeve');
   assert.equal(stage.hit(205, 489), false, 'faded lower border');
   assert.equal(stage.hit(205, 400), true, 'opaque body');

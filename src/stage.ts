@@ -21,8 +21,8 @@ import { loadWork, type Performer, type Work } from './work.ts';
 // In close-up, fade only where shoulders or sleeves meet the window edge.
 // Use the same coverage for CSS compositing and native hit testing.
 const side = 0.075,
-  upper = 0.48,
-  lower = 0.69,
+  upper = 0.39,
+  lower = 0.49,
   bottom = 0.88;
 const portraitMask = [
   'linear-gradient(#000 ' + bottom * 100 + '%, transparent)',

@@ -149,6 +149,10 @@ export function attachPanel(
       case 'pass':
         if (!dragging && visible()) interactive(false);
         break;
+      case 'hide-idle':
+        if (visible() && !dragging && !panel.isFocused() && !panel.getChildWindows().length) panel.hide();
+        else publish();
+        break;
       case 'hide':
         panel.hide();
         break;

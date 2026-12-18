@@ -53,6 +53,7 @@ const pick = (files: FileList | null) => {
 function Panel({ view }: { view: View }) {
   const [canMoveScreen, setCanMoveScreen] = useState(false);
   const [talk, setTalk] = useState(false);
+  const [awaitingHide, setAwaitingHide] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const messageBox = useRef<HTMLInputElement>(null);
   const [whisper, setWhisper] = useState('');
@@ -186,9 +187,7 @@ function Panel({ view }: { view: View }) {
     }
     if (reading) {
       pane.scrollTop = 0;
-      return;
-    }
-    if (saved && pane.lastElementChild === saved.line) {
+    } else if (saved && pane.lastElementChild === saved.line) {
       // The user's message was inserted above the same reply. Account for
       // the actual line wrapping and any scroll anchoring by the browser.
       pane.scrollTop +=
@@ -197,9 +196,12 @@ function Panel({ view }: { view: View }) {
 
     // Width, font metrics and streaming text can change wrapping without a
     // new message. Keep the tail visible only if the reader stayed there.
-    rememberReading();
+    if (!reading) rememberReading();
     const resize = new ResizeObserver(() => {
-      if (followLatest.current) pane.scrollTop = pane.scrollHeight;
+      // Empty space around a short bubble lets clicks through to the desktop.
+      // Only an overflowing pane needs to catch its scrollbar and wheel.
+      pane.toggleAttribute('data-scrollable', pane.scrollHeight > pane.clientHeight);
+      if (!reading && followLatest.current) pane.scrollTop = pane.scrollHeight;
     });
     resize.observe(pane);
     for (const line of pane.children) resize.observe(line);
@@ -295,6 +297,17 @@ function Panel({ view }: { view: View }) {
     !!view.mouthNotice,
     disconnected,
   ]);
+  // External release ends the stage, but says nothing about the reason.
+  // Keep any UI already in use. Don't flash the user's partner list on
+  // the desktop while the native window checks focus and its controls.
+  const released = useEffectEvent((lastView: View) => {
+    if (lastView !== view || !view.visible || talk || busy || inputDisabled) return;
+    if (chat.saving || chat.unsaved || chat.refusal || receiptIssue || view.error) return;
+    if (turn || view.playing || whisper || stage?.actor.playing) return;
+    if (document.activeElement === getNimiShell() || tray.current?.closest('[inert]')) return;
+    setAwaitingHide(true);
+    native.control('hide-idle');
+  });
   const handleControl = useEffectEvent((owner: string, command: ControlAction) => {
     if (
       owner !== generation ||
@@ -420,11 +433,15 @@ function Panel({ view }: { view: View }) {
     }
   }, [view.visible]);
   useEffect(() => {
+    companion.onReleased = (last) => released(last);
+    const stopVisibility = native.observe(() => setAwaitingHide(false));
     const unsubscribe = native.observeMenu((command) => showMenu(command));
     const stopControls = native.observeControlAction((owner, command) => handleControl(owner, command));
     const key = (event: KeyboardEvent) => keyboard(event);
     window.addEventListener('keydown', key);
     return () => {
+      companion.onReleased = undefined;
+      stopVisibility();
       unsubscribe();
       stopControls();
       window.removeEventListener('keydown', key);
@@ -513,7 +530,7 @@ function Panel({ view }: { view: View }) {
           }}
         />
       )}
-      {view.visible && (!active || choosing) && (
+      {view.visible && !awaitingHide && (!active || choosing) && (
         <PartnerPicker
           key={companion.scope?.viewKey}
           scope={companion.scope}
