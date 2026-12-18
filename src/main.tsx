@@ -107,6 +107,8 @@ function Panel({ view }: { view: View }) {
     lines.length > 0;
 
   const active = Boolean(preview || display);
+  const opening = !!view.opening;
+  const receiving = view.opening === 'handoff' || view.opening === 'recovering';
   const inputDisabled =
     chat.status !== 'ready' ||
     (!!pending && !chat.sending) ||
@@ -114,7 +116,7 @@ function Panel({ view }: { view: View }) {
     !!call ||
     !!confirm ||
     !!upload ||
-    view.busy;
+    opening;
 
   useLayoutEffect(() => {
     const controls = tray.current!;
@@ -272,7 +274,7 @@ function Panel({ view }: { view: View }) {
     () => crypto.randomUUID(),
     [stage, scope, display?.displayId, view.visible, choosing],
   );
-  const busy = !!call || inFlight || chat.sending || view.busy || choosing;
+  const busy = !!call || inFlight || chat.sending || opening || choosing;
   const disconnected = chat.status === 'error';
   useLayoutEffect(() => {
     native.setControls(generation, {
@@ -370,6 +372,10 @@ function Panel({ view }: { view: View }) {
         break;
     }
   });
+  const cancelChoice = () => {
+    setChoosing(false);
+    if (!talk && document.hasFocus()) stage?.canvas.focus({ preventScroll: true });
+  };
   const action = useEffectEvent((kind: 'tap' | 'controls' | 'center') => {
     if (kind === 'center') {
       getNimiShell()?.openCenter();
@@ -380,9 +386,10 @@ function Panel({ view }: { view: View }) {
       return;
     }
     if (choosing) {
-      setChoosing(false);
+      cancelChoice();
       return;
     }
+    if (preview && receiving) return;
     if (display) openChat();
     else if (view.hasMotion) companion.stage?.actor.play();
     else if (view.canSmile) toggleSmile();
@@ -419,7 +426,7 @@ function Panel({ view }: { view: View }) {
       run(fold());
       return;
     }
-    if (preview) run(companion.stop());
+    if (preview) run(companion.endPreview());
   });
   const pendingMenu = useRef<'controls' | 'center' | undefined>(undefined);
   const showMenu = useEffectEvent((command: 'controls' | 'center') => {
@@ -484,8 +491,8 @@ function Panel({ view }: { view: View }) {
     };
   }, [companion.stage, display?.displayId, view.hasMotion, view.canSmile, choosing]);
   useLayoutEffect(() => {
-    if (talk && !inputDisabled) messageBox.current?.focus({ preventScroll: true });
-  }, [talk, chat.status]);
+    if (talk && !choosing && !inputDisabled) messageBox.current?.focus({ preventScroll: true });
+  }, [talk, chat.status, choosing]);
   useLayoutEffect(() => {
     const stage = document.getElementById('stage')!;
     stage.dataset.mode = preview ? 'preview' : talk ? 'chat' : 'companion';
@@ -537,16 +544,16 @@ function Panel({ view }: { view: View }) {
           }}
         />
       )}
-      {view.visible && !awaitingHide && (!active || choosing) && (
+      {view.visible && !awaitingHide && !receiving && (!active || choosing) && (
         <PartnerPicker
           key={companion.scope?.viewKey}
           scope={companion.scope}
-          busy={view.busy}
+          busy={opening}
           controls={() => native.openControls(true)}
           preview={
             !active ? (kind) => (kind === 'file' ? open() : run(companion.preview('self'))) : undefined
           }
-          cancel={active ? () => setChoosing(false) : hide}
+          cancel={active ? cancelChoice : hide}
         />
       )}
       {view.visible && display && !talk && !choosing && (
@@ -561,7 +568,12 @@ function Panel({ view }: { view: View }) {
       )}
       {view.visible && preview && (
         <div data-panel className="preview-bar glass">
-          <button onClick={() => run(companion.stop())} aria-label="返回选择伙伴" title="返回选择伙伴">
+          <button
+            disabled={receiving}
+            onClick={() => run(companion.endPreview())}
+            aria-label="返回选择伙伴"
+            title="返回选择伙伴"
+          >
             <ArrowLeft />
           </button>
           <div className="preview-title">
@@ -584,7 +596,7 @@ function Panel({ view }: { view: View }) {
               />
               <button
                 className="preview-change"
-                disabled={view.busy}
+                disabled={opening}
                 onClick={() => motionFile.current?.click()}
               >
                 {preview.motion ? '换动作' : '加动作'}
@@ -597,9 +609,9 @@ function Panel({ view }: { view: View }) {
         </div>
       )}
       <section ref={tray} className="bottom" inert={choosing}>
-        {view.busy && (
+        {opening && (
           <p data-panel role="status" className="glass message">
-            正在打开形象…
+            {view.opening === 'recovering' ? '正在重新连接伙伴…' : '正在打开形象…'}
           </p>
         )}
         {view.error && (
@@ -612,7 +624,7 @@ function Panel({ view }: { view: View }) {
         )}
 
         {preview && view.visible && (
-          <div data-panel className="glass panel preview-panel">
+          <div data-panel className="glass panel preview-panel" inert={receiving}>
             <div className="row">
               {view.hasMotion && (
                 <button onClick={() => companion.stage?.actor.play()}>
@@ -621,7 +633,11 @@ function Panel({ view }: { view: View }) {
                 </button>
               )}
               {view.motionPlaying && (
-                <button aria-label="停止动作" title="停止动作" onClick={() => companion.stage?.actor.stop()}>
+                <button
+                  aria-label="停止动作"
+                  title="停止动作"
+                  onClick={() => companion.stage?.actor.stop()}
+                >
                   <Square />
                 </button>
               )}
@@ -631,7 +647,7 @@ function Panel({ view }: { view: View }) {
                   微笑
                 </button>
               )}
-              <button onClick={open} disabled={view.busy}>
+              <button onClick={open} disabled={opening}>
                 <FileUp />
                 换作品
               </button>
@@ -986,7 +1002,8 @@ function Panel({ view }: { view: View }) {
                         disabled={inputDisabled}
                         readOnly={!!pending}
                         onKeyDown={(event) => {
-                          if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault();
+                          if (event.key === 'Enter' && event.nativeEvent.isComposing)
+                            event.preventDefault();
                         }}
                         onChange={(event) => conversation?.edit(event.target.value)}
                       />

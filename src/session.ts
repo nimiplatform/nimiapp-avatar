@@ -22,7 +22,7 @@ export interface View {
   canSmile: boolean;
   motionPlaying: boolean;
   error: string;
-  busy: boolean;
+  opening?: 'preview' | 'handoff' | 'recovering';
   visible: boolean;
   muted: boolean;
   chat: Chat;
@@ -39,7 +39,6 @@ export const emptyView: View = {
   canSmile: false,
   motionPlaying: false,
   error: '',
-  busy: false,
   visible: true,
   muted: false,
   chat: newChat(),
@@ -116,7 +115,7 @@ export class Companion {
   #retryStops?: StopReceipt[];
   #stopIssue?: string;
   #lastActivation?: string;
-  #recheck?: { displayId: string; retries: number };
+  #recheck?: { grant: Display; retries: number };
   #draftWrites = new Map<string, Promise<void>>();
   #lastVisibility?: Promise<void>;
   #visibilityEpoch = 0;
@@ -156,7 +155,7 @@ export class Companion {
     this.#receiver = undefined;
     this.#connectionIssue = '';
     this.#load?.abort();
-    this.#set({ busy: false });
+    this.#set({ opening: undefined });
     if (previous) void this.#retire().catch(this.report);
     if (!scope || scope.signal.aborted) return;
     scope.signal.addEventListener(
@@ -225,7 +224,7 @@ export class Companion {
       lease === this.#lease &&
       client === this.#receiver &&
       !this.#stopped &&
-      !this.#view.busy &&
+      !this.#view.opening &&
       !reporting &&
       epoch === this.#visibilityEpoch
     ) {
@@ -249,7 +248,8 @@ export class Companion {
       for (const receipt of retries ?? []) void this.#confirmStop(receipt);
       const current = this.#view.display;
       const recovering = this.#recheck;
-      const target = current?.displayId ?? recovering?.displayId;
+      const target = current?.displayId ?? recovering?.grant.displayId;
+      const epoch = this.#visibilityEpoch;
       const next = await this.#readDisplay(client, target);
       if (
         !this.#owns(scope) ||
@@ -262,9 +262,9 @@ export class Companion {
       this.#connectionIssue = '';
       if (
         next.state === 'prepare' ||
-        (next.state === 'active' && !current && (!target || next.displayId === target))
+        (next.state === 'active' && !current && (!recovering || sameGrant(next, recovering.grant)))
       )
-        await this.#admit(next, scope, client);
+        await this.#admit(next, scope, client, epoch);
       else if (current && sameGrant(next, current)) {
         this.#speech(next, client);
       } else if (target) {
@@ -281,16 +281,17 @@ export class Companion {
       }
     } catch (error) {
       if (scope !== this.#scope || this.#stopped) return;
-      const id = this.#view.display?.displayId ?? this.#recheck?.displayId;
-      if (id) {
+      const grant = this.#view.display ?? this.#recheck?.grant;
+      if (grant) {
         const tries = this.#recheck?.retries ?? 0;
         const load = this.#load;
         // Silence locally now. An unscoped poll cannot recover a released
         // display, while an active one can still restore its snapshot.
-        if (this.#view.display && !(await this.#retire(scope, id, true))) return;
+        this.#set({ opening: 'recovering' });
+        if (this.#view.display && !(await this.#retire(scope, grant.displayId, true))) return;
         if (!this.#owns(scope)) return;
         if (load?.signal.aborted || this.#stopped) {
-          await this.#confirmStop({ scope, displayId: id, retries: 0 });
+          await this.#confirmStop({ scope, displayId: grant.displayId, retries: 0 });
           return;
         }
         if (tries >= maxRetries || !temporary(error)) {
@@ -298,7 +299,8 @@ export class Companion {
           this.report(stopWarning);
           return;
         }
-        this.#recheck = { displayId: id, retries: tries + 1 };
+        this.#recheck = { grant, retries: tries + 1 };
+        return;
       }
       const reason = error instanceof Error ? error.message : String(error);
       const message =
@@ -308,23 +310,26 @@ export class Companion {
       if (this.#connectionIssue !== message) this.report(message);
       this.#connectionIssue = message;
     } finally {
-      if (scope === this.#scope && !this.#stopped)
+      if (this.#owns(scope) && !this.#stopped) {
+        if (!this.#recheck && this.#view.opening === 'recovering') this.#set({ opening: undefined });
         this.#poller = setTimeout(() => void this.#poll(scope, client), 450);
+      }
     }
   }
 
-  async #admit(request: Display, scope: NimiAppScope, client: Receiver) {
+  async #admit(request: Display, scope: NimiAppScope, client: Receiver, epoch: number) {
     const { displayId } = request;
     if (request.state === 'prepare' && this.#lastActivation === displayId) return;
-    const old = this.#view.display?.displayId ?? this.#recheck?.displayId;
+    const old = this.#view.display?.displayId ?? this.#recheck?.grant.displayId;
     this.#load?.abort();
     const preparation = new AbortController();
     this.#load = preparation;
     const { signal } = preparation;
     let candidate: Stage | undefined;
     let active = request.state === 'active';
+    const restoring = active && old === displayId;
     let pending: 'reject' | 'release' = 'reject';
-    this.#set({ busy: true, error: '' });
+    this.#set({ opening: restoring ? 'recovering' : 'handoff', error: '' });
     try {
       if (request.format !== 'self' && request.format !== 'vrm' && request.format !== 'glb') {
         throw new Error('请选择本应用支持的形象');
@@ -377,7 +382,7 @@ export class Companion {
       }
       active = true;
       this.#recheck = undefined;
-      await this.#retire(scope, old !== displayId ? old : undefined);
+      if (!restoring) await this.#retire(scope, old !== displayId ? old : undefined);
       signal.throwIfAborted();
       const lease = new AbortController();
       this.#lease = lease;
@@ -410,11 +415,15 @@ export class Companion {
       void this.chat.open().catch((error) => {
         if (!lease.signal.aborted) this.report(error);
       });
-      window.avatarWindow.control('recall');
-      if (this.#view.visible) {
-        this.#watchAppearance();
-        await this.#visibility();
+      // Restoring the old grant isn't a request to reveal it. Even an
+      // explicit recall cannot undo a hide while its response was in flight.
+      if (!restoring) window.avatarWindow.control('recall');
+      else if (next.recall && epoch === this.#visibilityEpoch) {
+        this.#awaitingRecall = true;
+        window.avatarWindow.control('recall');
       }
+      if (this.#view.visible) this.#watchAppearance();
+      if ((this.#view.visible || restoring) && !this.#awaitingRecall) await this.#visibility();
     } catch (error) {
       candidate?.dispose();
       if (!this.#owns(scope)) return;
@@ -445,7 +454,7 @@ export class Companion {
       } else await client.receive({ action: 'reject', displayId }).catch(() => {});
       if (!signal.aborted && this.#owns(scope)) this.report(error);
     } finally {
-      if (this.#load === preparation) this.#set({ busy: false });
+      if (this.#load === preparation) this.#set({ opening: this.#recheck ? 'recovering' : undefined });
     }
   }
 
@@ -485,11 +494,15 @@ export class Companion {
     });
   }
 
+  async endPreview() {
+    if (this.#view.preview && (!this.#view.opening || this.#view.opening === 'preview')) await this.stop();
+  }
+
   async preview(files: File[] | 'self') {
-    if (this.#view.display || this.#view.busy) return;
+    if (this.#view.display || this.#view.opening) return;
     const load = new AbortController();
     this.#load = load;
-    this.#set({ busy: true, error: '' });
+    this.#set({ opening: 'preview', error: '' });
     try {
       if (files === 'self') {
         const cat = await Stage.prepare('self');
@@ -522,7 +535,7 @@ export class Companion {
     } catch (reason) {
       if (!load.signal.aborted) this.report(reason);
     } finally {
-      if (this.#load === load) this.#set({ busy: false });
+      if (this.#load === load) this.#set({ opening: undefined });
     }
   }
 
@@ -637,6 +650,7 @@ export class Companion {
       if (recall) void this.#visibility().catch(this.report);
       return;
     }
+    if (!this.#view.display) this.#visibilityEpoch++;
     this.#set({ visible });
     if (!visible) {
       this.stage?.pause();
@@ -738,8 +752,8 @@ export class Companion {
     this.stage = undefined;
     // Replace the session view so optional fields from the previous grant
     // cannot survive release or be reused by the next poll.
-    const { visible, muted, busy } = this.#view;
-    this.#view = { ...emptyView, visible, muted, busy };
+    const { visible, muted, opening } = this.#view;
+    this.#view = { ...emptyView, visible, muted, opening };
     if (!this.#stopped) this.#notify(this.#view);
     let capture = this.input;
     let call = this.call;
@@ -774,8 +788,8 @@ export class Companion {
     await this.chat?.refresh();
   }
   async stop() {
-    this.#set({ busy: false });
-    const id = this.#view.display?.displayId ?? this.#recheck?.displayId;
+    this.#set({ opening: undefined });
+    const id = this.#view.display?.displayId ?? this.#recheck?.grant.displayId;
     this.#recheck = undefined;
     this.#load?.abort();
     await this.#retire(this.#scope, id);

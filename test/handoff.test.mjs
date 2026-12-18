@@ -1507,6 +1507,174 @@ const temporaryError = () =>
     details: { retryable: true },
   });
 
+test('a hidden grant stays hidden through an outage, including the pending preview and recovery window', async (t) => {
+  const r = receiverTest(t);
+  await turn();
+  const port = observeStop(r);
+  const initial = port.poll;
+  await r.companion.mute(true);
+  r.companion.visible(false);
+  await turn();
+  const offset = r.actions.length;
+  port.poll = async () => {
+    throw temporaryError();
+  };
+  await r.poll();
+  assert.equal(r.state().opening, 'recovering');
+  await r.companion.preview('self');
+  assert.equal(r.prepare.mock.callCount(), 1);
+  assert.equal(r.state().preview, undefined);
+  await r.companion.endPreview();
+  assert.deepEqual(port.receipts, []);
+  port.poll = initial;
+  await r.poll();
+  assert.equal(r.state().display.displayId, 'd1');
+  assert.equal(r.state().visible, false);
+  assert.equal(r.state().muted, true);
+  assert.equal(r.state().opening, undefined);
+  assert.deepEqual(
+    r.actions.slice(offset).map((a) => a.action),
+    ['hidden'],
+  );
+  port.poll = async () => ({ ...port.previous, recall: true });
+  await r.poll();
+  assert.equal(r.actions.at(-1).action, 'recall');
+  r.companion.visible(true);
+  await turn();
+  assert.equal(r.actions.at(-1).action, 'muted');
+});
+
+for (const scenario of ['explicit', 'newer hide', 'different anchor']) {
+  test(
+    'recovery checks the exact owner and the latest visibility before recall: ' + scenario,
+    async (t) => {
+      const r = receiverTest(t);
+      await turn();
+      const port = observeStop(r);
+      r.companion.visible(false);
+      await turn();
+      const offset = r.actions.length;
+      port.poll = async () => {
+        throw temporaryError();
+      };
+      await r.poll();
+      const gate = Promise.withResolvers();
+      port.poll = () => gate.promise;
+      await r.poll();
+      if (scenario === 'newer hide') {
+        r.companion.visible(true);
+        r.companion.visible(false);
+      }
+      gate.resolve({
+        ...port.previous,
+        recall: true,
+        ...(scenario === 'different anchor' ? { conversationAnchorId: 'elsewhere' } : {}),
+      });
+      await turn();
+      assert.equal(r.state().visible, false);
+      assert.equal(r.state().opening, undefined);
+      assert.equal(
+        r.actions.slice(offset).filter((a) => a.action === 'recall').length,
+        scenario === 'explicit' ? 1 : 0,
+      );
+      if (scenario === 'different anchor') {
+        assert.equal(r.state().display, undefined);
+        assert.equal(r.prepare.mock.callCount(), 1);
+      } else assert.equal(r.state().display?.displayId, 'd1');
+      if (scenario === 'newer hide') assert.equal(r.actions.at(-1).action, 'hidden');
+    },
+  );
+}
+
+test('a delayed old release does not make the waiting panel a preview destination', async (t) => {
+  const r = receiverTest(t);
+  await turn();
+  const receive = r.client.embodiment.receive;
+  const gate = Promise.withResolvers();
+  r.client.embodiment.receive = async (input) => {
+    if (input.action === 'release') await gate.promise;
+    return receive(input);
+  };
+  r.switch();
+  r.successor.resolve(r.next);
+  await r.poll();
+  assert.equal(r.state().opening, 'handoff');
+  assert.equal(r.state().display, undefined);
+  await r.companion.preview('self');
+  await r.companion.endPreview();
+  gate.resolve();
+  await turn();
+  assert.equal(r.prepare.mock.callCount(), 2);
+  assert.equal(r.state().display?.displayId, 'd2');
+  assert.equal(r.state().opening, undefined);
+});
+
+test('back from a local preview cannot abort a new formal activation', async (t) => {
+  const r = receiverTest(t);
+  await turn();
+  await r.companion.stop();
+  await r.companion.preview('self');
+  assert.ok(r.state().preview);
+  const receive = r.client.embodiment.receive;
+  const gate = Promise.withResolvers();
+  r.client.embodiment.receive = async (input) => {
+    if (input.action === 'activate') await gate.promise;
+    return receive(input);
+  };
+  r.switch();
+  r.successor.resolve(r.next);
+  await r.poll();
+  await r.companion.endPreview();
+  gate.resolve();
+  await turn();
+  assert.equal(r.state().display?.displayId, 'd2');
+  assert.ok(!r.actions.some((a) => a.action === 'release' && a.displayId === 'd2'));
+});
+
+test('failed recovery stops blocking local work only after the final exact attempt', async (t) => {
+  const r = receiverTest(t);
+  await turn();
+  const port = observeStop(r);
+  port.poll = async () => {
+    throw temporaryError();
+  };
+  for (let i = 0; i < 3; i++) {
+    await r.poll();
+    assert.equal(r.state().opening, 'recovering');
+    await r.companion.preview('self');
+    assert.equal(r.state().preview, undefined);
+  }
+  await r.poll();
+  assert.equal(r.state().opening, undefined);
+  assert.match(r.state().error, /未确认/);
+  assert.deepEqual(port.receipts, []);
+  await r.companion.preview('self');
+  assert.equal(r.state().preview.name, '奶糖');
+  await r.companion.endPreview();
+  assert.equal(r.state().preview, undefined);
+  assert.deepEqual(port.receipts, []);
+});
+
+test('an explicit stop cancels an exact recovery rather than letting its late reply reveal the grant', async (t) => {
+  const r = receiverTest(t);
+  await turn();
+  const port = observeStop(r);
+  port.poll = async () => {
+    throw temporaryError();
+  };
+  await r.poll();
+  const waiting = Promise.withResolvers();
+  port.poll = () => waiting.promise;
+  await r.poll();
+  await r.companion.stop();
+  waiting.resolve({ ...port.previous, recall: true });
+  await turn();
+  assert.equal(r.state().opening, undefined);
+  assert.equal(r.state().display, undefined);
+  assert.deepEqual(port.receipts, ['d1']);
+  assert.equal(r.prepare.mock.callCount(), 1);
+});
+
 test('poll outage silences the device immediately and checks the old ID before acknowledging a handoff', async (t) => {
   const r = timedConversation(t);
   await turn();
