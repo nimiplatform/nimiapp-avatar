@@ -200,8 +200,8 @@ export async function loadWork(work: Work) {
     if (clip) checkClip(clip);
     loaded.scene.updateMatrixWorld(true);
     const bounds = new Box3().setFromObject(loaded.scene, true);
-    // In a layered GLB, the widest pose can occur well after the first
-    // keyframe. Fit the loader's morph bounds once, keeping the camera still.
+    // Keep the loader envelope for portraits and mixed animation tracks.
+    // Stage fits full-body views of layered morphs to their animated poses.
     if (!vrm) bounds.union(new Box3().setFromObject(loaded.scene));
     if (bounds.isEmpty() || !Number.isFinite(bounds.getSize(new Vector3()).length())) {
       throw new Error('作品没有可用的身体几何');

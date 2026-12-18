@@ -1,10 +1,18 @@
 import { createCat } from './cat.ts';
 import {
   Box3,
+  type BufferAttribute,
+  type InterleavedBufferAttribute,
   DirectionalLight,
   HemisphereLight,
+  InterpolateDiscrete,
+  InterpolateLinear,
+  MathUtils,
+  Mesh,
+  PropertyBinding,
   OrthographicCamera,
   Scene,
+  SkinnedMesh,
   Vector3,
   WebGLRenderer,
 } from 'three';
@@ -31,6 +39,61 @@ export function portraitCoverage(x: number, y: number) {
   return (top + middle * (1 - top)) * Math.min(1, (1 - y) / (1 - bottom));
 }
 
+// Loader bounds expand in both directions, even when a sleeve only folds
+// inward. Linear and stepped weight tracks reach extrema at their keys.
+// Bound each posed shape once, then blend their bounds at those keys.
+function fullBodyBounds(actor: Performer, rest: Box3) {
+  if (!actor.clip || actor.vrm) return actor.bounds;
+  const bounds = rest.clone();
+  const point = new Vector3(),
+    offset = new Vector3();
+  const pose = new Box3();
+  const add = (box: Box3, weight: number) => {
+    pose.min.addScaledVector(weight < 0 ? box.max : box.min, weight);
+    pose.max.addScaledVector(weight < 0 ? box.min : box.max, weight);
+  };
+  for (const track of actor.clip.tracks) {
+    const { nodeName, propertyName } = PropertyBinding.parseTrackName(track.name);
+    const mesh = PropertyBinding.findNode(actor.root, nodeName);
+    const mode = track.getInterpolation();
+    if (
+      propertyName !== 'morphTargetInfluences' ||
+      !(mesh instanceof Mesh) ||
+      mesh instanceof SkinnedMesh ||
+      !mesh.geometry.morphTargetsRelative ||
+      (mode !== InterpolateLinear && mode !== InterpolateDiscrete)
+    )
+      return actor.bounds;
+    const { attributes, morphAttributes } = mesh.geometry;
+    const base = attributes.position;
+    const shapes = morphAttributes.position;
+    if (!shapes?.length || shapes.length !== track.getValueSize()) return actor.bounds;
+    const neutral = new Box3().setFromBufferAttribute(base);
+    const targets = shapes.map((shape: BufferAttribute | InterleavedBufferAttribute) => {
+      const box = new Box3();
+      for (let i = 0; i < base.count; i++) {
+        box.expandByPoint(point.fromBufferAttribute(base, i).add(offset.fromBufferAttribute(shape, i)));
+      }
+      return box;
+    });
+    for (let start = 0; start < track.values.length; start += targets.length) {
+      pose.min.setScalar(0);
+      pose.max.setScalar(0);
+      // base + sum(w * delta) = (1 - sum(w)) * base + sum(w * target).
+      let remaining = 1;
+      for (let i = 0; i < targets.length; i++) {
+        const weight = track.values[start + i];
+        if (!weight) continue;
+        add(targets[i], weight);
+        remaining -= weight;
+      }
+      if (remaining) add(neutral, remaining);
+      bounds.union(pose.applyMatrix4(mesh.matrixWorld));
+    }
+  }
+  return bounds;
+}
+
 export class Stage {
   readonly actor: Performer;
   onPress?: (action: 'tap' | 'controls') => void;
@@ -40,7 +103,8 @@ export class Stage {
   readonly canvas = this.renderer.domElement;
   #frame = 0;
   #portrait = false;
-  #portraitX: number;
+  #restX: number;
+  #fullBounds: Box3;
   #last = 0;
   #pixel = new Uint8Array(4);
   #observer: ResizeObserver;
@@ -48,10 +112,9 @@ export class Stage {
 
   constructor(actor: Performer) {
     this.actor = actor;
-    // A sleeve at full extension can make the motion bounds asymmetric.
-    // Frame close-ups around the resting body, leaving full-body fit intact.
     const rest = actor.clip && !actor.vrm ? new Box3().setFromObject(actor.root, true) : actor.bounds;
-    this.#portraitX = (rest.min.x + rest.max.x) / 2;
+    this.#restX = (rest.min.x + rest.max.x) / 2;
+    this.#fullBounds = fullBodyBounds(actor, rest);
     const sun = new DirectionalLight(0xfff8f2, actor.vrm ? 1.6 : 1.85);
     sun.position.set(-1, 2, 3);
     this.scene.add(actor.root, sun, new HemisphereLight(0xfffaff, 0xe3deff, actor.vrm ? 1.42 : 1.9));
@@ -94,13 +157,19 @@ export class Stage {
     if (!w || !h) return;
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.setSize(w, h, false);
-    const size = this.actor.bounds.getSize(new Vector3());
-    const center = this.actor.bounds.getCenter(new Vector3());
+    const bounds = this.#portrait ? this.actor.bounds : this.#fullBounds;
+    const size = bounds.getSize(new Vector3());
+    const center = bounds.getCenter(new Vector3());
     let radius = Math.max(size.y, (size.x * h) / w) * 0.54;
     if (this.#portrait) {
       radius *= 0.38;
-      center.x = this.#portraitX;
+      center.x = this.#restX;
       center.y = this.actor.bounds.max.y - radius * 0.8;
+    } else {
+      // Spend spare width on centring the resting body, never by reducing
+      // the scale or the margin needed by a wider motion.
+      const spare = Math.max(0, (size.y * w) / h - size.x) / 2;
+      center.x += MathUtils.clamp(this.#restX - center.x, -spare, spare);
     }
     const camera = this.camera;
     camera.top = radius;

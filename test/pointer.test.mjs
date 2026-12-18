@@ -2,7 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { bindPointer } from '../src/native.ts';
-import { Box3, Group, Vector3 } from 'three';
+import {
+  AnimationClip,
+  Box3,
+  BufferGeometry,
+  Float32BufferAttribute,
+  Group,
+  Mesh,
+  NumberKeyframeTrack,
+  Vector3,
+} from 'three';
 
 function pointer(t) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -141,7 +150,7 @@ test('dragging keeps capture across transparent pixels and does not trigger a cl
   assert.deepEqual(p.stage.onPress.mock.calls[0].arguments, ['tap']);
 });
 
-test('a same-size canvas crossing DPI boundaries keeps hit coordinates tied to the backing buffer', async (t) => {
+async function headlessStage(t) {
   // Keep the actor camera and Stage code, replacing the unavailable GPU only.
   const stub =
     'data:text/javascript,' +
@@ -180,6 +189,42 @@ test('a same-size canvas crossing DPI boundaries keeps hit coordinates tied to t
     delete globalThis.requestAnimationFrame;
     delete globalThis.cancelAnimationFrame;
   });
+  return { Stage, tick: (time) => tick(time) };
+}
+
+test('a folded sleeve cannot pull the body off center or scale it down', async (t) => {
+  const { Stage } = await headlessStage(t);
+  const root = new Group();
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute([-0.4, -1, 0, 0, 1, 0, 0.4, 0, 0], 3));
+  geometry.morphTargetsRelative = true;
+  geometry.morphAttributes.position = [new Float32BufferAttribute([0, 0, 0, 0, 0, 0, -0.68, 0, 0], 3)];
+  const mesh = new Mesh(geometry);
+  mesh.name = 'sleeve';
+  root.add(mesh);
+  const track = new NumberKeyframeTrack('sleeve.morphTargetInfluences', [0, 0.5, 1], [0, 1, 0]);
+  const bounds = new Box3(new Vector3(-0.55, -1, 0), new Vector3(1.08, 1, 0));
+  const view = new Stage({ root, clip: new AnimationClip('Listening', 1, [track]), bounds });
+  for (const h of [544, 664, 397]) {
+    view.resize(410, h);
+    assert.ok(Math.abs(view.camera.position.x) < 1e-6);
+    assert.ok(Math.abs(view.camera.top - 1.08) < 1e-6);
+    assert.equal(mesh.morphTargetInfluences[0], 0);
+  }
+  Object.assign(view.canvas, { style: {}, classList: { toggle() {} } });
+  view.portrait(true);
+  view.resize(410, 664);
+  assert.ok(Math.abs(view.camera.position.x) < 1e-6);
+  assert.ok(Math.abs(view.camera.top - ((1.63 * 664) / 410) * 0.54 * 0.38) < 1e-6);
+  track.values[1] = -1;
+  const other = new Stage({ root, clip: new AnimationClip('Listening', 1, [track]), bounds });
+  other.resize(410, 664);
+  assert.ok(other.camera.position.x + other.camera.right > 1.08);
+  assert.ok(other.camera.position.x + other.camera.left < -0.4);
+});
+
+test('a same-size canvas crossing DPI boundaries keeps hit coordinates tied to the backing buffer', async (t) => {
+  const { Stage, tick } = await headlessStage(t);
   const stage = new Stage({
     root: new Group(),
     bounds: new Box3(new Vector3(-1, -1, 0), new Vector3(1, 1, 0)),
