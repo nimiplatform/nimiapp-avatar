@@ -1,4 +1,5 @@
 import { build } from 'esbuild';
+import {copyFile} from 'node:fs/promises';
 import { prepareElectronIcons } from './app-icons.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,3 +25,11 @@ for (const output of Object.values(result.metafile?.outputs || {})) {
     }
   }
 }
+
+await copyFile(path.join(appRoot,'src-electron/controls.html'),path.join(appRoot,'dist-electron/controls.html'));
+await build({
+ entryPoints:[path.join(appRoot,'src/controls.tsx')],
+ outfile:path.join(appRoot,'dist-electron/controls.js'),
+ bundle:true,format:'iife',platform:'browser',target:'chrome137',jsx:'automatic',
+ define:{'process.env.NODE_ENV':'"production"'},minify:true,
+});

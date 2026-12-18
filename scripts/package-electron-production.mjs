@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { copyFile, cp, mkdir, mkdtemp, open, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -104,6 +104,7 @@ try {
   await mkdir(path.join(productionSourceRoot, 'dist-electron'), { recursive: true });
   const productionManifest = {
     name: appPackage.name,
+    productName: APP_PRODUCT_NAME,
     version: APP_VERSION,
     type: 'module',
     main: 'dist-electron/main.js',
@@ -114,6 +115,9 @@ try {
   await cp(path.join(appRoot, 'dist', 'renderer'), path.join(productionSourceRoot, 'dist', 'renderer'), { recursive: true, force: false });
   await copyFile(mainBundlePath, path.join(productionSourceRoot, 'dist-electron', 'main.js'));
   await copyFile(path.join(appRoot, 'dist-electron', 'preload.cjs'), path.join(productionSourceRoot, 'dist-electron', 'preload.cjs'));
+  for (const file of ['controls-preload.cjs', 'controls.html', 'controls.css', 'controls.js']) {
+    await copyFile(path.join(appRoot,'dist-electron',file),path.join(productionSourceRoot,'dist-electron',file));
+  }
   await copyFile(icons.png, path.join(productionSourceRoot, 'dist-electron', 'app-icon.png'));
   await copyFile(icons.macPng, path.join(productionSourceRoot, 'dist-electron', 'app-icon-macos.png'));
   await copyFile(icons.ico, path.join(productionSourceRoot, 'dist-electron', 'app-icon.ico'));
@@ -150,7 +154,14 @@ try {
     prune: false,
     quiet: true,
     derefSymlinks: true,
-    ...(MACOS_BUILD ? { osxSign: {
+    // Packager derives the plist names from the fixed executable path.
+    // Keep that entry point but give the menu and Dock the product name before signing.
+    ...(MACOS_BUILD ? { afterCopyExtraResources: [async ({buildPath}) => {
+      const plist=path.join(buildPath,APP_EXECUTABLE_NAME+'.app','Contents','Info.plist');
+      for(const key of ['CFBundleName','CFBundleDisplayName']){
+        execFileSync('/usr/bin/plutil',['-replace',key,'-string',APP_PRODUCT_NAME,plist]);
+      }
+    }], osxSign: {
       identity: '-', identityValidation: false, preAutoEntitlements: false,
       preEmbedProvisioningProfile: false, strictVerify: true, continueOnError: false,
       optionsForFile: () => ({ entitlements: [], hardenedRuntime: false, timestamp: 'none' }),

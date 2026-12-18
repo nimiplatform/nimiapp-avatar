@@ -60,7 +60,23 @@ body {
 }
 #stage canvas:focus-visible {
   outline: none;
-  filter: drop-shadow(0 0 3px var(--accent));
+}
+#stage:has(canvas:focus-visible)::after {
+  content: '';
+  position: absolute;
+  left: calc(50% - 13px);
+  bottom: 1px;
+  width: 26px;
+  height: 3px;
+  border-radius: 3px;
+  background: #5e625f;
+  box-shadow: 0 0 0 1px #ffffffa8;
+}
+#stage[data-mode='chat']:has(canvas.portrait) {
+  bottom: max(10px, calc(var(--tray-height, 110px) - 17vh));
+}
+#stage canvas.portrait {
+  mask-composite: intersect, add;
 }
 #app {
   position: fixed;
@@ -312,19 +328,28 @@ header button:hover,
 .preview-panel small {
   padding: 4px 6px 5px;
 }
-.controls {
-  position: absolute;
-  bottom: 0;
+.control-window main {
+  position: fixed;
+  inset: 8px;
+}
+.control-window .controls {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
   max-height: 100%;
-  width: min(100%, 316px);
   padding: 14px;
   overflow: auto;
   overscroll-behavior: contain;
-  z-index: 4;
 }
 .controls header {
+  -webkit-app-region: drag;
+  cursor: move;
   padding-left: 10px;
   margin-bottom: 9px;
+}
+.controls header button {
+  -webkit-app-region: no-drag;
 }
 .controls header h1 {
   font-size: 16px;
@@ -343,7 +368,7 @@ header button:hover,
   padding-top: 8px;
   border-top: 1px solid var(--line);
 }
-.controls:has(.switch-partner) .cluster {
+.controls .cluster {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
@@ -378,6 +403,9 @@ header button:hover,
 }
 .cluster > button[aria-pressed='true'] {
   background: transparent;
+}
+.controls .cluster:last-child {
+  margin-top: auto;
 }
 .cluster:last-child button {
   color: var(--muted);
@@ -523,7 +551,7 @@ header button:hover,
 }
 .history {
   max-height: 36vh;
-  padding: 9px;
+  padding: 7px 9px;
   pointer-events: auto;
   background: var(--paper);
   border: 1px solid var(--edge);
@@ -548,15 +576,19 @@ header button:hover,
   border-radius: 18px 18px 5px 18px;
 }
 .history p {
+  overflow-wrap: anywhere;
   background: var(--soft);
   box-shadow: none;
 }
 .captions p + p {
   margin-top: 7px;
 }
+.history p + p {
+  margin-top: 12px;
+}
 .captions .reply-status {
-  display: inline-block;
-  margin-inline-start: 6px;
+  display: block;
+  margin-top: 2px;
   color: var(--warning);
   font-size: 12px;
   font-weight: 600;

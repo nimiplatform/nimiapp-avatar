@@ -1,9 +1,8 @@
-import { useLayoutEffect, useRef } from 'react';
+import { createRoot } from 'react-dom/client';
 import {
   ArrowLeftRight,
   Check,
   EyeOff,
-  FileAudio,
   Focus,
   Minus,
   Monitor,
@@ -19,185 +18,104 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { getNimiShell } from '@nimiplatform/app-shell';
-import type { Companion, View } from './session.ts';
+import type { ControlAction, ControlSettings } from '../src-electron/control-actions.ts';
+import './style.css';
 
-export function Controls({
-  view,
-  companion,
-  pinned,
-  togglePin,
-  portrait,
-  togglePortrait,
-  canMoveScreen,
-  choose,
-  upload,
-  close,
-  run,
-  exit,
-}: {
-  view: View;
-  companion: Companion;
-  pinned: boolean;
-  togglePin: () => void;
-  portrait: boolean;
-  togglePortrait: () => void;
-  canMoveScreen: boolean;
-  choose: () => void;
-  upload: () => void;
-  close: () => void;
-  run: (task?: Promise<unknown>) => void;
-  exit: () => void;
-}) {
-  const { display, preview, call, chat, recording } = view;
-  const sheet = useRef<HTMLElement>(null);
-  useLayoutEffect(() => {
-    sheet.current?.querySelector<HTMLButtonElement>('.close')?.focus({ preventScroll: true });
-    const outside = (event: PointerEvent) => {
-      if (
-        !sheet.current ||
-        sheet.current.contains(event.target as Node) ||
-        event.target === document.querySelector('nimi-shell')
-      )
-        return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      close();
+declare global {
+  interface Window {
+    controls: {
+      observe(render: (state: ControlSettings) => void): void;
+      act(action: ControlAction): void;
     };
-    window.addEventListener('pointerdown', outside, true);
-    window.addEventListener('blur', close);
-    return () => {
-      window.removeEventListener('pointerdown', outside, true);
-      window.removeEventListener('blur', close);
-    };
-  }, [close]);
-  const control = window.avatarWindow.control;
-  const occupied = !!call || recording !== 'idle' || chat.sending || view.busy;
+  }
+}
+
+const act = window.controls.act;
+function Controls({ state: s }: { state: ControlSettings }) {
   return (
-    <section data-panel role="dialog" aria-label="控制台" className="sheet controls" ref={sheet}>
+    <section className="controls sheet" aria-label="控制台">
       <header>
-        <h1>{display?.displayName || '控制台'}</h1>
-        {display && (
-          <button className="switch-partner" disabled={occupied} onClick={choose}>
+        <h1>桌面伙伴</h1>
+        {s.display && (
+          <button className="switch-partner" disabled={s.busy} onClick={() => act('switch')}>
             <ArrowLeftRight />
             换伙伴
           </button>
         )}
-        <button className="close" aria-label="关闭控制台" title="关闭控制台" onClick={close}>
+        <button aria-label="关闭控制台" title="关闭控制台" onClick={() => act('close')}>
           <X />
         </button>
       </header>
-      {(display || preview) && (
+      {s.active && (
         <div className="tools">
-          <button onClick={() => control('smaller')} title="缩小" aria-label="缩小">
+          <button aria-label="缩小" title="缩小" onClick={() => act('smaller')}>
             <Minus />
           </button>
-          <button onClick={() => control('larger')} title="放大" aria-label="放大">
+          <button aria-label="放大" title="放大" onClick={() => act('larger')}>
             <Plus />
           </button>
-          <button
-            aria-pressed={portrait}
-            onClick={() => {
-              togglePortrait();
-              close();
-            }}
-          >
+          <button onClick={() => act('portrait')}>
             <Focus />
-            {portrait ? '全身' : '近景'}
+            {s.portrait ? '显示全身' : '查看近景'}
           </button>
-          <button aria-pressed={pinned} onClick={togglePin}>
+          <button aria-pressed={s.pinned} onClick={() => act('pin')}>
             <Pin />
             置顶
           </button>
         </div>
       )}
-      {call && (
-        <button className="return" onClick={close}>
-          返回语音通话
-          {view.remainingSeconds !== undefined ? ' · 剩余 ' + view.remainingSeconds + ' 秒' : ''}
-        </button>
-      )}
-      {display && (
+      {s.display && (
         <div className="cluster">
-          <button
-            className="wide"
-            aria-pressed={display.quiet}
-            onClick={() => run(companion.quiet(!display.quiet))}
-          >
+          <button className="wide" aria-pressed={s.quiet} onClick={() => act('quiet')}>
             <Moon />
             <span>
               让伙伴保持安静<small>在所有应用关闭自动播报</small>
             </span>
-            {display.quiet && <Check />}
+            {s.quiet && <Check />}
           </button>
-          <button onClick={() => run(companion.mute(!view.muted))}>
-            {view.muted ? <Volume2 /> : <VolumeX />}
-            {view.muted ? '解除静音' : call ? '静音并挂断' : '窗口静音'}
+          <button onClick={() => act('mute')}>
+            {s.muted ? <Volume2 /> : <VolumeX />}
+            {s.muted ? '解除静音' : s.call ? '静音并挂断' : '窗口静音'}
           </button>
-          {view.hasMotion && (
-            <button
-              onClick={() => {
-                close();
-                companion.stage?.actor.play();
-              }}
-            >
+          {s.motion && (
+            <button onClick={() => act('motion')}>
               <Play />
               播放倾听
             </button>
           )}
-          <button disabled={occupied || chat.status !== 'ready' || !!chat.pending} onClick={upload}>
-            <FileAudio />
-            转写录音
-          </button>
-          {chat.status === 'error' && (
-            <button onClick={() => run(companion.refresh())}>
+          {s.disconnected && (
+            <button className="wide" onClick={() => act('refresh')}>
               <RefreshCw />
               重新连接会话
             </button>
           )}
-          {view.notes.map((note) => (
-            <small className="wide" key={note}>
-              {note}
-            </small>
-          ))}
         </div>
       )}
       <div className="cluster">
-        {canMoveScreen && (
-          <button
-            onClick={() => {
-              control('next-screen');
-              close();
-            }}
-          >
+        {s.multiScreen && (
+          <button onClick={() => act('next-screen')}>
             <Monitor />
             移到下一屏
           </button>
         )}
-        <button
-          onClick={() => {
-            close();
-            getNimiShell()?.openCenter();
-          }}
-        >
+        <button onClick={() => act('center')}>
           <Settings2 />
           Nimi Center
         </button>
-
-        {display && (
-          <button disabled={occupied} onClick={() => run(companion.stop())}>
+        {s.display && (
+          <button disabled={s.busy} onClick={() => act('stop')}>
             <UserRound />
             停止显示
           </button>
         )}
       </div>
-      {view.mouthNotice && <small className="model-note">{view.mouthNotice}</small>}
+      {s.limitedMouth && <small className="model-note">当前形象的嘴型不跟随语音。</small>}
       <div className="cluster">
-        <button onClick={() => control('hide')}>
+        <button onClick={() => act('hide')}>
           <EyeOff />
-          {call ? '隐藏并挂断' : '隐藏窗口'}
+          {s.call ? '隐藏并挂断' : '隐藏窗口'}
         </button>
-        <button onClick={exit}>
+        <button onClick={() => act('quit')}>
           <Power />
           退出应用
         </button>
@@ -205,3 +123,12 @@ export function Controls({
     </section>
   );
 }
+
+const root = createRoot(document.querySelector('main')!);
+window.controls.observe((state) => root.render(<Controls state={state} />));
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !event.isComposing) {
+    event.preventDefault();
+    act('close');
+  }
+});

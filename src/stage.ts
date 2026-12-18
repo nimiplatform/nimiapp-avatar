@@ -1,5 +1,6 @@
 import { createCat } from './cat.ts';
 import {
+  Box3,
   DirectionalLight,
   HemisphereLight,
   OrthographicCamera,
@@ -8,6 +9,27 @@ import {
   WebGLRenderer,
 } from 'three';
 import { loadWork, type Performer, type Work } from './work.ts';
+
+// In close-up, fade only where shoulders or sleeves meet the window edge.
+// Use the same coverage for CSS compositing and native hit testing.
+const side = 0.075,
+  upper = 0.48,
+  lower = 0.69,
+  bottom = 0.88;
+const portraitMask = [
+  'linear-gradient(#000 ' + bottom * 100 + '%, transparent)',
+  'linear-gradient(to right, transparent, #000 ' +
+    side * 100 +
+    '%, #000 ' +
+    (1 - side) * 100 +
+    '%, transparent)',
+  'linear-gradient(#000 ' + upper * 100 + '%, transparent ' + lower * 100 + '%)',
+].join(', ');
+export function portraitCoverage(x: number, y: number) {
+  const middle = Math.min(1, Math.min(x, 1 - x) / side);
+  const top = Math.max(0, Math.min(1, (lower - y) / (lower - upper)));
+  return (top + middle * (1 - top)) * Math.min(1, (1 - y) / (1 - bottom));
+}
 
 export class Stage {
   readonly actor: Performer;
@@ -18,6 +40,7 @@ export class Stage {
   readonly canvas = this.renderer.domElement;
   #frame = 0;
   #portrait = false;
+  #portraitX: number;
   #last = 0;
   #pixel = new Uint8Array(4);
   #observer: ResizeObserver;
@@ -25,6 +48,10 @@ export class Stage {
 
   constructor(actor: Performer) {
     this.actor = actor;
+    // A sleeve at full extension can make the motion bounds asymmetric.
+    // Frame close-ups around the resting body, leaving full-body fit intact.
+    const rest = actor.clip && !actor.vrm ? new Box3().setFromObject(actor.root, true) : actor.bounds;
+    this.#portraitX = (rest.min.x + rest.max.x) / 2;
     const sun = new DirectionalLight(0xfff8f2, actor.vrm ? 1.6 : 1.85);
     sun.position.set(-1, 2, 3);
     this.scene.add(actor.root, sun, new HemisphereLight(0xfffaff, 0xe3deff, actor.vrm ? 1.42 : 1.9));
@@ -59,6 +86,7 @@ export class Stage {
   portrait(enabled: boolean) {
     this.#portrait = enabled;
     this.canvas.classList.toggle('portrait', enabled);
+    this.canvas.style.maskImage = enabled ? portraitMask : '';
     this.resize(this.canvas.clientWidth, this.canvas.clientHeight);
   }
 
@@ -71,6 +99,7 @@ export class Stage {
     let radius = Math.max(size.y, (size.x * h) / w) * 0.54;
     if (this.#portrait) {
       radius *= 0.38;
+      center.x = this.#portraitX;
       center.y = this.actor.bounds.max.y - radius * 0.8;
     }
     const camera = this.camera;
@@ -122,7 +151,10 @@ export class Stage {
       gl.UNSIGNED_BYTE,
       this.#pixel,
     );
-    return this.#pixel[3] > 20;
+    const alpha = this.#portrait
+      ? portraitCoverage((x - rect.left) / rect.width, (y - rect.top) / rect.height)
+      : 1;
+    return this.#pixel[3] * alpha > 20;
   }
 
   pause() {

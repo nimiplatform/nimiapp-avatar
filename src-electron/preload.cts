@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { ControlAction, ControlSettings } from './control-actions.ts';
 import { installNimiElectronRuntimeBridge } from '@nimiplatform/kit/shell/electron/preload-cjs';
 
 installNimiElectronRuntimeBridge({ contextBridge, ipcRenderer });
@@ -15,6 +16,17 @@ contextBridge.exposeInMainWorld('avatarWindow', {
     ipcRenderer.on('avatar:pointer', listener);
     return () => {
       ipcRenderer.removeListener('avatar:pointer', listener);
+    };
+  },
+  setControls: (generation: string, state: ControlSettings) =>
+    ipcRenderer.send('avatar:control-state', generation, state),
+  openControls: (focus: boolean) => ipcRenderer.send('avatar:control-open', focus),
+  observeControlAction: (listener: (generation: string, action: ControlAction) => void) => {
+    const onAction = (_event: Electron.IpcRendererEvent, generation: string, action: ControlAction) =>
+      listener(generation, action);
+    ipcRenderer.on('avatar:control-action', onAction);
+    return () => {
+      ipcRenderer.removeListener('avatar:control-action', onAction);
     };
   },
   observeMenu: (onChange: (action: 'controls' | 'center') => void) => {

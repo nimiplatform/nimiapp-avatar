@@ -34,3 +34,21 @@ export function moveBetweenWorkAreas(rect: Rect, from: Rect, to: Rect, scale: Wi
     height,
   };
 }
+
+// Work areas and both windows are in DIP. Prefer the right unless the left
+// fits better, then clamp for a narrow display or a reserved system bar.
+export function controlBounds(panel: Rect, area: Rect, height: number): Rect {
+  const width = Math.min(306, area.width);
+  const gap = 8;
+  const left = panel.x - area.x;
+  const right = area.x + area.width - panel.x - panel.width;
+  const desired =
+    right >= width + gap || right >= left ? panel.x + panel.width + gap : panel.x - width - gap;
+  const h = Math.min(height, area.height);
+  return {
+    x: Math.max(area.x, Math.min(desired, area.x + area.width - width)),
+    y: Math.max(area.y, Math.min(Math.round(panel.y + (panel.height - h) / 2), area.y + area.height - h)),
+    width,
+    height: h,
+  };
+}

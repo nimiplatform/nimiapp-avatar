@@ -1,7 +1,7 @@
 import '@nimiplatform/app-shell/runtime';
 import { waitForNimiShell, getNimiShell } from '@nimiplatform/app-shell';
 import { createRoot } from 'react-dom/client';
-import { useState, useRef, useEffect, useLayoutEffect, useCallback, useEffectEvent } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect, useMemo, useEffectEvent } from 'react';
 import {
   ArrowLeft,
   ArrowUp,
@@ -10,6 +10,7 @@ import {
   ChevronDown,
   Ellipsis,
   FileUp,
+  FileAudio,
   Hand,
   History,
   MessageCircle,
@@ -24,7 +25,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { Controls } from './controls.tsx';
+import type { ControlAction } from '../src-electron/control-actions.ts';
 import { PartnerPicker } from './partner-picker.tsx';
 import { UnconfirmedSubmission } from './conversation.ts';
 import { Companion, emptyView, type View } from './session.ts';
@@ -50,7 +51,6 @@ const pick = (files: FileList | null) => {
 };
 
 function Panel({ view }: { view: View }) {
-  const [more, setMore] = useState(false);
   const [canMoveScreen, setCanMoveScreen] = useState(false);
   const [talk, setTalk] = useState(false);
   const [choosing, setChoosing] = useState(false);
@@ -129,7 +129,6 @@ function Panel({ view }: { view: View }) {
     setChoosing(false);
     setWhisper('');
     previousReply.current = undefined;
-    setMore(false);
     setReceiptIssue('');
     setConfirm(null);
     setUpload(null);
@@ -163,17 +162,38 @@ function Panel({ view }: { view: View }) {
     const saved = bookmark.current;
     bookmark.current = null;
     if (!pane) return;
+    pane.style.height = '';
+    if (history) {
+      const limit = pane.getBoundingClientRect().height;
+      const style = getComputedStyle(pane);
+      const padding =
+        parseFloat(style.paddingTop) +
+        parseFloat(style.paddingBottom) +
+        parseFloat(style.borderTopWidth) +
+        parseFloat(style.borderBottomWidth);
+      const bottom = pane.lastElementChild?.getBoundingClientRect().bottom;
+      if (bottom !== undefined) {
+        let height = 0;
+        for (const row of Array.from(pane.children).reverse()) {
+          const needed = bottom - row.getBoundingClientRect().top + padding;
+          if (needed > limit) break;
+          height = needed;
+        }
+        if (height >= limit * 0.45) pane.style.height = Math.ceil(height) + 'px';
+      }
+      pane.scrollTop = pane.scrollHeight;
+      return;
+    }
     if (reading) {
       pane.scrollTop = 0;
       return;
     }
-    if (!history && saved && pane.lastElementChild === saved.line) {
+    if (saved && pane.lastElementChild === saved.line) {
       // The user's message was inserted above the same reply. Account for
       // the actual line wrapping and any scroll anchoring by the browser.
       pane.scrollTop +=
         saved.line.getBoundingClientRect().top - pane.getBoundingClientRect().top + saved.offset;
     } else pane.scrollTop = pane.scrollHeight;
-    if (history) return;
 
     // Width, font metrics and streaming text can change wrapping without a
     // new message. Keep the tail visible only if the reader stayed there.
@@ -210,23 +230,11 @@ function Panel({ view }: { view: View }) {
   }, [call?.caption]);
 
   const open = () => picker.current?.click();
-  const closeMenu = useCallback(() => {
-    setMore(false);
-    requestAnimationFrame(() => {
-      if (document.activeElement !== document.body || !document.hasFocus()) return;
-      const trigger =
-        document.querySelector<HTMLButtonElement>(
-          '.preview-bar button[aria-label="控制台"],.picker button[aria-label="控制台"]',
-        ) ?? companion.stage?.canvas;
-      trigger?.focus({ preventScroll: true });
-    });
-  }, []);
   useEffect(() => {
     if (call && view.visible) setTalk(true);
   }, [!!call, view.visible]);
   const openChat = () => {
     if (!display) return;
-    setMore(false);
     setChoosing(false);
     setWhisper('');
     setTalk(true);
@@ -247,19 +255,108 @@ function Panel({ view }: { view: View }) {
     companion.stage?.actor.setEmotion(smile ? '' : 'happy');
     setSmile(!smile);
   };
+  const stage = companion.stage;
+  const scope = companion.scope;
+  // Rotate the local console owner even when a new display uses the same
+  // model. A queued command must never act on the next partner.
+  const generation = useMemo(
+    () => crypto.randomUUID(),
+    [stage, scope, display?.displayId, view.visible, choosing],
+  );
+  const busy = !!call || inFlight || chat.sending || view.busy || choosing;
+  const disconnected = chat.status === 'error';
+  useLayoutEffect(() => {
+    native.setControls(generation, {
+      active: active && !choosing,
+      display: !!display && !choosing,
+      portrait,
+      pinned,
+      multiScreen: canMoveScreen,
+      quiet: !!display?.quiet,
+      muted: view.muted,
+      motion: view.hasMotion,
+      busy,
+      call: !!call,
+      limitedMouth: !!view.mouthNotice,
+      disconnected,
+    });
+  }, [
+    generation,
+    active,
+    !!display,
+    portrait,
+    pinned,
+    canMoveScreen,
+    display?.quiet,
+    view.muted,
+    view.hasMotion,
+    busy,
+    !!call,
+    !!view.mouthNotice,
+    disconnected,
+  ]);
+  const handleControl = useEffectEvent((owner: string, command: ControlAction) => {
+    if (
+      owner !== generation ||
+      !view.visible ||
+      stage !== companion.stage ||
+      scope !== companion.scope ||
+      scope?.signal.aborted ||
+      conversation !== companion.chat
+    )
+      return;
+    switch (command) {
+      case 'center':
+        getNimiShell()?.openCenter();
+        break;
+      case 'switch':
+        if (display && !busy) setChoosing(true);
+        break;
+      case 'portrait':
+        if (stage) {
+          stage.portrait(!portrait);
+          setPortrait(!portrait);
+        }
+        break;
+      case 'pin':
+        native.control(pinned ? 'unpin' : 'pin');
+        setPinned(!pinned);
+        break;
+      case 'smaller':
+      case 'larger':
+      case 'next-screen':
+        native.control(command);
+        break;
+      case 'hide':
+        hide();
+        break;
+      case 'quit':
+        exit();
+        break;
+      case 'motion':
+        if (display && view.hasMotion) stage?.actor.play();
+        break;
+      case 'quiet':
+        if (display) run(companion.quiet(!display.quiet));
+        break;
+      case 'mute':
+        if (display) run(companion.mute(!view.muted));
+        break;
+      case 'refresh':
+        if (display && disconnected) run(companion.refresh());
+        break;
+      case 'stop':
+        if (display && !busy) run(companion.stop());
+        break;
+    }
+  });
   const action = useEffectEvent((kind: 'tap' | 'controls' | 'center') => {
     if (kind === 'center') {
-      setMore(false);
       getNimiShell()?.openCenter();
       return;
     }
     if (kind === 'controls') {
-      if (more) closeMenu();
-      else setMore(true);
-      return;
-    }
-    if (more) {
-      closeMenu();
+      native.openControls(false);
       return;
     }
     if (choosing) {
@@ -269,7 +366,7 @@ function Panel({ view }: { view: View }) {
     if (display) openChat();
     else if (view.hasMotion) companion.stage?.actor.play();
     else if (view.canSmile) toggleSmile();
-    else setMore(true);
+    else native.openControls(true);
   });
   const keyboard = useEffectEvent((event: KeyboardEvent) => {
     if (
@@ -280,15 +377,12 @@ function Panel({ view }: { view: View }) {
       return;
     if ((event.ctrlKey || event.metaKey) && event.key === ',') {
       event.preventDefault();
-      action('controls');
+      native.openControls(true);
       return;
     }
-    if (event.key !== 'Escape' || (!active && !more) || (choosing && !more)) return;
+    if (event.key !== 'Escape' || !active || choosing) return;
     event.preventDefault();
-    if (more) {
-      closeMenu();
-      return;
-    }
+
     if (confirm) {
       setConfirm(null);
       return;
@@ -307,19 +401,39 @@ function Panel({ view }: { view: View }) {
     }
     if (preview) run(companion.stop());
   });
+  const pendingMenu = useRef<'controls' | 'center' | undefined>(undefined);
+  const showMenu = useEffectEvent((command: 'controls' | 'center') => {
+    if (!view.visible) {
+      pendingMenu.current = command;
+      return;
+    }
+    if (command === 'controls') native.openControls(true);
+    else action(command);
+  });
+  // Native Show may reach the renderer just before React commits the new
+  // owner. Publish that owner's controls first, then honor the menu click.
+  useLayoutEffect(() => {
+    if (view.visible && pendingMenu.current) {
+      const command = pendingMenu.current;
+      pendingMenu.current = undefined;
+      showMenu(command);
+    }
+  }, [view.visible]);
   useEffect(() => {
-    const unsubscribe = native.observeMenu((command) => action(command));
+    const unsubscribe = native.observeMenu((command) => showMenu(command));
+    const stopControls = native.observeControlAction((owner, command) => handleControl(owner, command));
     const key = (event: KeyboardEvent) => keyboard(event);
     window.addEventListener('keydown', key);
     return () => {
       unsubscribe();
+      stopControls();
       window.removeEventListener('keydown', key);
     };
   }, []);
   useLayoutEffect(() => {
     const stage = companion.stage;
     if (!stage) return;
-    stage.canvas.tabIndex = more || choosing ? -1 : 0;
+    stage.canvas.tabIndex = choosing ? -1 : 0;
     stage.canvas.setAttribute('role', 'button');
     stage.canvas.setAttribute(
       'aria-label',
@@ -334,7 +448,8 @@ function Panel({ view }: { view: View }) {
     const key = (event: KeyboardEvent) => {
       if ([' ', 'Enter', 'ContextMenu'].includes(event.key) || (event.shiftKey && event.key === 'F10')) {
         event.preventDefault();
-        action(event.key === 'Enter' || event.key === ' ' ? 'tap' : 'controls');
+        if (event.key === 'Enter' || event.key === ' ') action('tap');
+        else native.openControls(true);
       }
     };
     stage.canvas.addEventListener('keydown', key);
@@ -343,10 +458,10 @@ function Panel({ view }: { view: View }) {
       stage.canvas.removeEventListener('keydown', key);
       stage.onPress = undefined;
     };
-  }, [companion.stage, display?.displayId, view.hasMotion, view.canSmile, more, choosing]);
+  }, [companion.stage, display?.displayId, view.hasMotion, view.canSmile, choosing]);
   useLayoutEffect(() => {
-    if (talk && !more && !inputDisabled) messageBox.current?.focus({ preventScroll: true });
-  }, [talk, more, chat.status]);
+    if (talk && !inputDisabled) messageBox.current?.focus({ preventScroll: true });
+  }, [talk, chat.status]);
   useLayoutEffect(() => {
     const stage = document.getElementById('stage')!;
     stage.dataset.mode = preview ? 'preview' : talk ? 'chat' : 'companion';
@@ -398,69 +513,41 @@ function Panel({ view }: { view: View }) {
           }}
         />
       )}
-      {view.visible && (!active || choosing) && !more && (
+      {view.visible && (!active || choosing) && (
         <PartnerPicker
           key={companion.scope?.viewKey}
           scope={companion.scope}
           busy={view.busy}
-          controls={() => setMore(true)}
+          controls={() => native.openControls(true)}
           preview={
             !active ? (kind) => (kind === 'file' ? open() : run(companion.preview('self'))) : undefined
           }
           cancel={active ? () => setChoosing(false) : hide}
         />
       )}
-      {view.visible && more && (
-        <Controls
-          view={view}
-          companion={companion}
-          run={run}
-          exit={exit}
-          close={closeMenu}
-          pinned={pinned}
-          portrait={portrait}
-          canMoveScreen={canMoveScreen}
-          togglePin={() => {
-            native.control(pinned ? 'unpin' : 'pin');
-            setPinned(!pinned);
-          }}
-          togglePortrait={() => {
-            companion.stage?.portrait(!portrait);
-            setPortrait(!portrait);
-          }}
-          choose={() => {
-            setMore(false);
-            setChoosing(true);
-          }}
-          upload={() => {
-            openChat();
-            voiceFile.current?.click();
-          }}
-        />
-      )}
-      {view.visible && display && !talk && !more && !choosing && (
+      {view.visible && display && !talk && !choosing && (
         <div className="quick" data-panel>
           <button title="聊天" aria-label="聊天" onClick={openChat}>
             <MessageCircle />
           </button>
-          <button title="控制台" aria-label="控制台" onClick={() => setMore(true)}>
+          <button title="控制台" aria-label="控制台" onClick={() => native.openControls(true)}>
             <Ellipsis />
           </button>
         </div>
       )}
-      {view.visible && preview && !more && (
+      {view.visible && preview && (
         <div data-panel className="preview-bar glass">
           <button onClick={() => run(companion.stop())} aria-label="返回选择伙伴" title="返回选择伙伴">
             <ArrowLeft />
           </button>
           <b title={preview}>{preview}</b>
           <small>预览</small>
-          <button onClick={() => setMore(true)} aria-label="控制台" title="控制台">
+          <button onClick={() => native.openControls(true)} aria-label="控制台" title="控制台">
             <Ellipsis />
           </button>
         </div>
       )}
-      <section ref={tray} className="bottom" inert={more || choosing}>
+      <section ref={tray} className="bottom" inert={choosing}>
         {view.busy && (
           <p data-panel role="status" className="glass message">
             正在打开形象…
@@ -593,7 +680,17 @@ function Panel({ view }: { view: View }) {
                     )}
                   </div>
                 )}
-                <button aria-label="控制台" title="控制台" onClick={() => setMore(true)}>
+                {!call && !inFlight && !confirm && !upload && !view.playing && (
+                  <button
+                    title="转写录音文件"
+                    aria-label="转写录音文件"
+                    disabled={inputDisabled || chat.sending}
+                    onClick={() => voiceFile.current?.click()}
+                  >
+                    <FileAudio />
+                  </button>
+                )}
+                <button aria-label="控制台" title="控制台" onClick={() => native.openControls(true)}>
                   <Ellipsis />
                 </button>
                 <button

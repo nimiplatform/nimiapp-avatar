@@ -35,6 +35,7 @@ const {
 } = await import('@nimiplatform/kit/shell/electron/main');
 
 const { attachPanel } = await import('./panel.ts');
+const { attachControlWindow } = await import('./control-window.ts');
 const APP_ID = 'ai.nimi.desktop-avatar';
 const NATIVE_BUNDLE_IDENTIFIER = 'ai.nimi.apps.ai.nimi.desktop-avatar';
 const IS_PRODUCTION_BUNDLE =
@@ -61,36 +62,38 @@ const allowedRendererUrls = [rendererUrl];
 let resettingRenderer = false;
 let quitting = false;
 let tray: Tray;
+let mainWindow: BrowserWindow | undefined;
 
 // Independent of the transparent window, so the controls and Nimi Center
 // remain reachable after the user hides the character.
+function openFromMenu(action: 'show' | 'controls' | 'center') {
+  const win = mainWindow;
+  if (
+    !win ||
+    win.isDestroyed() ||
+    !isAllowedElectronRendererUrl(win.webContents.getURL(), allowedRendererUrls)
+  )
+    return;
+  if (win.isMinimized()) win.restore();
+  if (action === 'show') {
+    win.showInactive();
+    return;
+  }
+  win.show();
+  win.webContents.send('avatar:menu', action);
+}
 function installTray() {
   const icon = nativeImage.createFromPath(path.join(currentDir, 'app-icon.png')).resize({ width: 18 });
   tray = new Tray(icon);
   tray.setToolTip('Nimi Avatar');
-  const open = (action: 'controls' | 'center' | 'show') => {
-    const window = BrowserWindow.getAllWindows()[0];
-    if (
-      !window ||
-      window.isDestroyed() ||
-      !isAllowedElectronRendererUrl(window.webContents.getURL(), allowedRendererUrls)
-    )
-      return;
-    if (window.isMinimized()) window.restore();
-    if (action === 'show') {
-      window.showInactive();
-      return;
-    }
-    window.show();
-    window.webContents.send('avatar:menu', action);
-  };
+  const open = openFromMenu;
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: '显示桌面伙伴', click: () => open('show') },
       { label: '控制台', click: () => open('controls') },
       { label: 'Nimi Center', click: () => open('center') },
       { type: 'separator' },
-      { label: '隐藏窗口', click: () => BrowserWindow.getAllWindows()[0]?.hide() },
+      { label: '隐藏窗口', click: () => mainWindow?.hide() },
       { label: '退出 Nimi Avatar', click: () => app.quit() },
     ]),
   );
@@ -107,8 +110,21 @@ const chromeHost = createNimiElectronAppChromeHost({
   app,
 
   menu: {
-    buildFromTemplate: (template) =>
-      Menu.buildFromTemplate(template as Electron.MenuItemConstructorOptions[]),
+    buildFromTemplate: (template) => {
+      const menu = template as Electron.MenuItemConstructorOptions[];
+      if (process.platform === 'darwin')
+        menu.push({
+          label: '桌面伙伴',
+          submenu: [
+            { label: '控制台', accelerator: 'Command+,', click: () => openFromMenu('controls') },
+            { label: 'Nimi Center', click: () => openFromMenu('center') },
+            { type: 'separator' },
+            { label: '显示桌面伙伴', click: () => openFromMenu('show') },
+            { label: '隐藏窗口', click: () => mainWindow?.hide() },
+          ],
+        });
+      return Menu.buildFromTemplate(menu);
+    },
     setApplicationMenu: (menu) => Menu.setApplicationMenu(menu as Electron.Menu | null),
   },
 });
@@ -138,7 +154,7 @@ void app.whenReady().then(async () => {
   await createMainWindow();
   installTray();
   app.on('activate', () => {
-    const panel = BrowserWindow.getAllWindows()[0];
+    const panel = mainWindow;
     if (panel) panel.show();
     else void createMainWindow();
   });
@@ -190,8 +206,14 @@ async function createMainWindow(): Promise<void> {
       backgroundThrottling: false,
     },
   });
+  mainWindow = window;
+  window.once('closed', () => {
+    if (mainWindow === window) mainWindow = undefined;
+  });
   chromeHost.bindWindow(window);
-  attachPanel(window, (url) => isAllowedElectronRendererUrl(url, allowedRendererUrls));
+  const trusted = (url: string) => isAllowedElectronRendererUrl(url, allowedRendererUrls);
+  const alignControls = attachControlWindow(window, currentDir, trusted);
+  attachPanel(window, trusted, alignControls);
   window.once('ready-to-show', () => window.showInactive());
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event, url) => {

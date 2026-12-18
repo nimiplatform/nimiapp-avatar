@@ -2,9 +2,11 @@
 
 Open Nimi Avatar, choose a partner and confirm **在这里显示**. You can also bring a partner here from Nimi Home or Zhiyu. To preview a local file, choose **预览文件** and use the back arrow to return to the partner list.
 
-Drag the character to move it. On a multi-display desktop, choose **移到下一块屏幕** in the menu to move the window to the next display. Click it to play a listening motion when available. In the menu, adjust size, keep the window above others, mute this window or ask the partner to stay quiet across display apps. Hiding stops capture and playback. Reopen from Home to recall the selected partner.
+Drag the character to move the window. Click it or focus it and press Enter to chat. Press Escape or the down arrow to fold the conversation without losing your draft.
 
-Type a message or choose Record, then finish to transcribe and send. Cancel discards unfinished input. If your microphone disconnects while recording, the app discards that recording and keeps your text draft. To transcribe a recording up to 6 MiB, choose 转写录音 in the controls. Review the draft and send it when ready. Speech, transcription and AI replies can use cloud services and incur charges. An explicit read-aloud request applies only to this window. If the partner is busy or has no model configured, your message stays editable. A refused voice transcript is appended to any existing draft. Review all the text before sending. If delivery is uncertain, check the receipt before continuing the original request.
+Right-click the character or press Command+, (Ctrl+, on Windows) to open the separate controls window. Drag the title to reposition it. Escape or the close button closes the controls and keeps your conversation in place. Switch partners, resize, pin, move to the next screen or mute this window. Asking a partner to stay quiet applies across apps. Hiding stops recording and playback. Stopping display ends this session. The Nimi Avatar menu bar or tray icon can bring the character back and open the controls or Nimi Center.
+
+Type a message or choose Record, then finish to transcribe and send. Cancel discards unfinished input. If your microphone disconnects while recording, the app discards that recording and keeps your text draft. To transcribe a recording up to 6 MiB, choose 转写录音文件 in the chat toolbar. Review the draft and send it when ready. Speech, transcription and AI replies can use cloud services and incur charges. An explicit read-aloud request applies only to this window. If the partner is busy or has no model configured, your message stays editable. A refused voice transcript is appended to any existing draft. Review all the text before sending. If delivery is uncertain, check the receipt before continuing the original request.
 
 ## Voice calls
 

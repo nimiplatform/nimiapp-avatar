@@ -1,3 +1,4 @@
+import type { ControlAction, ControlSettings } from '../src-electron/control-actions.ts';
 import type { Stage } from './stage.ts';
 
 declare global {
@@ -21,6 +22,9 @@ declare global {
       observePointer(
         listener: (cursor: { x: number; y: number } | undefined, sampledAt: number) => void,
       ): () => void;
+      setControls(generation: string, state: ControlSettings): void;
+      openControls(focus: boolean): void;
+      observeControlAction(listener: (generation: string, action: ControlAction) => void): () => void;
       observeMenu(listener: (action: 'controls' | 'center') => void): () => void;
       observeScreenMove(listener: (available: boolean) => void): () => void;
       observe(listener: (visible: boolean, cursor?: { x: number; y: number }) => void): () => void;

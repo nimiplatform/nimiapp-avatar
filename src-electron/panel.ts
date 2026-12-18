@@ -1,7 +1,11 @@
 import { BrowserWindow, ipcMain, powerMonitor, screen } from 'electron';
 import { adjacentScale, companionBounds, moveBetweenWorkAreas, type WindowScale } from './placement.ts';
 
-export function attachPanel(panel: BrowserWindow, trusted: (url: string) => boolean) {
+export function attachPanel(
+  panel: BrowserWindow,
+  trusted: (url: string) => boolean,
+  alignControls?: () => void,
+) {
   let scale: WindowScale = 1;
   let dragging: { pointerId: number; origin: Electron.Rectangle } | undefined;
   let suspended = false;
@@ -38,6 +42,7 @@ export function attachPanel(panel: BrowserWindow, trusted: (url: string) => bool
     pendingPointer = setImmediate(() => {
       pendingPointer = undefined;
       if (dragging || panel.isDestroyed() || !visible()) return;
+      alignControls?.();
       const sampledAt = Date.now();
       panel.webContents.send('avatar:pointer', localCursor(), sampledAt);
     });
