@@ -88,10 +88,11 @@ function cameraBounds(actor: Performer, rest: Box3) {
       shifts.push(delta);
       return box;
     });
+    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const visible = mesh.visible && materials.some((m) => m.visible && (!m.transparent || m.opacity > 0));
     if (isMouth) {
       const box = neutral.clone().applyMatrix4(mesh.matrixWorld);
-      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      if (!materials.some((m) => m.visible && (!m.transparent || m.opacity > 0))) aligned = false;
+      if (!visible) aligned = false;
       // The lips may have separate surfaces. Disjoint mouths cannot name a
       // single portrait. Include the live jaw poses even if the clip is quiet.
       if (
@@ -132,7 +133,7 @@ function cameraBounds(actor: Performer, rest: Box3) {
         if (isMouth) motion.union(displaced.applyMatrix4(mesh.matrixWorld));
       }
     }
-    layers.push(layer);
+    if (visible) layers.push(layer);
     bounds.union(layer);
   }
   const frames = { full: bounds, portrait: actor.portraitBounds };
@@ -160,18 +161,39 @@ function cameraBounds(actor: Performer, rest: Box3) {
 
 function framePortrait(center: Vector3, portraitSize: Vector3, motion: Box3, layers: Box3[]) {
   const frame = new Box3().setFromCenterAndSize(center, portraitSize);
-  // Use nearby layers spanning the mouth's horizontal range above the lips.
-  // Keep the hair and face in view without fitting the scenery or torso.
+  // When the mouth is small, estimate the local scale from a second
+  // span above it. A single decoration or a broad panel gives no scale.
+  const left = new Box3();
+  const right = new Box3();
+  for (const layer of layers) {
+    if (layer.min.y <= motion.max.y || (layer.min.y + layer.max.y) / 2 > frame.max.y) continue;
+    const x = (layer.min.x + layer.max.x) / 2;
+    if (x < frame.min.x || x > frame.max.x || layer.max.x - layer.min.x > portraitSize.x / 2) continue;
+    if (layer.min.x < motion.min.x && layer.max.x <= motion.max.x) left.union(layer);
+    if (layer.max.x > motion.max.x && layer.min.x >= motion.min.x) right.union(layer);
+  }
+  // Two distinct features on the same row can occupy the middle half
+  // of a portrait. Extend the search only for a layer enclosing both
+  // features and the mouth. Long hair and large scenery can pass behind.
+  const paired = left.max.x < right.min.x && left.max.y > right.min.y && left.min.y < right.max.y;
+  const scale = paired ? Math.max(1, (2 * (right.max.x - left.min.x)) / portraitSize.x) : 1;
   const outline = new Box3();
   for (const layer of layers) {
+    const enclosing =
+      scale > 1 &&
+      layer.min.x <= left.min.x &&
+      layer.max.x >= right.max.x &&
+      layer.min.y <= motion.min.y &&
+      layer.max.y >= Math.max(left.max.y, right.max.y);
+    const extent = enclosing ? portraitSize.y * scale : portraitSize.y;
     if (
       layer.max.y > center.y &&
-      layer.min.y >= frame.min.y &&
+      layer.min.y >= center.y - extent / 2 &&
       layer.min.y < frame.max.y &&
       layer.min.x < motion.max.x &&
       layer.max.x > motion.min.x &&
-      layer.max.x - layer.min.x <= portraitSize.y &&
-      layer.max.y - layer.min.y <= portraitSize.y
+      layer.max.x - layer.min.x <= extent &&
+      layer.max.y - layer.min.y <= extent
     )
       outline.union(layer);
   }

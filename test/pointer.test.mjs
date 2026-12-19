@@ -431,6 +431,84 @@ test('a moving outline stays clear of the portrait edges as chat opens above the
   }
 });
 
+function smallSmile(t, mirror, scale, second = 'visible') {
+  const { actor, shapes } = layeredPortrait({ mirror, scale });
+  t.after(() => actor.dispose());
+  function layer(name, x1, y1, x2, y2, lift = 0) {
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new Float32BufferAttribute([x1, y1, 0, (x1 + x2) / 2, y2, 0, x2, y1, 0], 3));
+    geometry.morphTargetsRelative = true;
+    geometry.morphAttributes.position = [new Float32BufferAttribute([0, 0, 0, 0, lift, 0, 0, 0, 0], 3)];
+    const mesh = new Mesh(geometry);
+    mesh.name = name;
+    actor.root.add(mesh);
+    actor.clip.tracks.push(new NumberKeyframeTrack(name + '.morphTargetInfluences', [0, 0.5, 1], [0, 1, 0]));
+    return mesh;
+  }
+  const head = layer('a', 0.5, -0.62, 2.53, 1.12, 0.08);
+  layer('b', 1.12, 0.08, 1.48, 0.3);
+  if (second !== 'missing') {
+    const above = second === 'staggered';
+    const other = layer('c', 1.71, above ? 0.34 : 0.1, 2.08, above ? 0.5 : 0.29);
+    if (second === 'hidden') other.material.visible = false;
+  }
+  layer('d', 1.28, 0.37, 3.38, 1.51); // offset ornament
+  layer('e', -4, -5, 4, 3); // backdrop
+  actor.root.updateMatrixWorld();
+  return { actor, head, shapes };
+}
+
+test('a small smile keeps the moving head and both sides in frame through chat and DPI changes', async (t) => {
+  const { Stage } = await headlessStage(t);
+  for (const mirror of [-1, 1]) {
+    for (const size of [0.76, 1, 1.1]) {
+      const { actor, head, shapes } = smallSmile(t, mirror, size);
+      const view = new Stage(actor);
+      Object.assign(view.canvas, { style: {}, classList: { toggle() {} } });
+      let before;
+      for (const [w, h, ratio] of [[410, 664, 1], [410, 495, 2], [328, 528, 2], [328, 367, 1]]) {
+        globalThis.devicePixelRatio = ratio;
+        Object.assign(view.canvas, { clientWidth: w, clientHeight: h });
+        view.portrait(true);
+        const camera = view.camera;
+        camera.updateMatrixWorld();
+        const scale = h / (2 * camera.top);
+        const top = (camera.position.y + camera.top) * scale;
+        before ??= { scale, top };
+        if (w === 410) {
+          assert.ok(Math.abs(before.scale - scale) < 1e-5);
+          assert.ok(Math.abs(before.top - top) < 1e-5);
+        }
+        actor.play();
+        for (const dt of [0, 0.5, 0.5]) {
+          actor.update(dt);
+          const bounds = new Box3().setFromObject(head, true);
+          const min = bounds.min.project(camera);
+          const max = bounds.max.project(camera);
+          assert.ok(min.x >= -0.851 && max.x <= 0.851, 'keep the head inside the side fade');
+          assert.ok(max.x - min.x > 1.35, 'do not zoom out to a wide ornament or scenery');
+          assert.ok(max.y < 1 && min.y > -0.85);
+          for (const mesh of shapes) {
+            const jaw = new Box3().setFromObject(mesh, true);
+            assert.ok(jaw.min.project(camera).y > -0.34, 'reserve the lower region for chat');
+          }
+        }
+      }
+    }
+  }
+});
+
+test('one upper detail, unrelated heights or a hidden feature do not enlarge the portrait', async (t) => {
+  const { Stage } = await headlessStage(t);
+  for (const variant of ['missing', 'staggered', 'hidden']) {
+    const { actor } = smallSmile(t, 1, 1, variant);
+    const stage = new Stage(actor);
+    Object.assign(stage.canvas, { clientWidth: 410, clientHeight: 664, style: {}, classList: { toggle() {} } });
+    stage.portrait(true);
+    assert.ok(stage.camera.right < 0.75, variant);
+  }
+});
+
 test('an absent, non-local, split or sweeping mouth does not move the close-up to a false anchor', async (t) => {
   const { Stage } = await headlessStage(t);
   for (const options of [
