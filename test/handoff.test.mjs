@@ -228,6 +228,63 @@ test('same partner recall prepares new work before releasing the old display and
   ]);
 });
 
+for (const moment of ['poll', 'load', 'activate', 'release']) {
+  test('a newer hide wins during display handoff: ' + moment, async (t) => {
+    const r = receiverTest(t);
+    await turn();
+    const gate = moment === 'load' ? r.successor : Promise.withResolvers();
+    const receive = r.client.embodiment.receive;
+    let gated = false;
+    r.client.embodiment.receive = async (input) => {
+      const result = await receive(input);
+      if (input.action === moment) {
+        gated = true;
+        await gate.promise;
+      }
+      return result;
+    };
+    r.switch();
+    if (moment !== 'load') r.successor.resolve(r.next);
+    await r.poll();
+    assert.equal(gated, moment !== 'load');
+    if (moment !== 'poll') assert.equal(r.state().opening, 'handoff');
+    const actions = r.actions.length;
+    r.companion.visible(false);
+    await turn();
+    gate.resolve(r.next);
+    await turn();
+    assert.equal(r.state().display.displayId, 'd2');
+    assert.equal(r.next.pause.mock.callCount(), 1);
+    assert.equal(r.state().visible, false);
+    assert.equal(r.actions.slice(actions).some(({ action }) => action === 'recall'), false);
+    assert.deepEqual(r.actions.at(-1), { action: 'hidden', displayId: 'd2' });
+    r.companion.visible(true);
+    await turn();
+    assert.equal(r.next.resume.mock.callCount(), 1);
+    assert.deepEqual(r.actions.at(-1), { action: 'visible', displayId: 'd2' });
+  });
+}
+
+test('a new display requested after hiding can recall, but needs the native visibility reply', async (t) => {
+  const r = receiverTest(t);
+  await turn();
+  await r.companion.mute(true);
+  r.companion.visible(false);
+  await turn();
+  r.switch();
+  r.successor.resolve(r.next);
+  await r.poll();
+  assert.equal(r.actions.at(-1).action, 'recall');
+  assert.equal(r.state().visible, false);
+  r.companion.visible(false);
+  await turn();
+  assert.deepEqual(r.actions.at(-1), { action: 'hidden', displayId: 'd2' });
+  assert.equal(r.next.resume.mock.callCount(), 0);
+  r.companion.visible(true);
+  await turn();
+  assert.deepEqual(r.actions.at(-1), { action: 'muted', displayId: 'd2' });
+});
+
 test('a failed preparation leaves the previous display intact', async (t) => {
   const r = receiverTest(t);
   await turn();

@@ -127,6 +127,7 @@ export class Companion {
   #pause?: PauseReport;
   #lastVisibility?: Promise<void>;
   #visibilityEpoch = 0;
+  #hiddenAt = 0;
   #awaitingRecall = false;
   #stopped = false;
   #connectionIssue = '';
@@ -438,17 +439,20 @@ export class Companion {
       void this.chat.open().catch((error) => {
         if (!lease.signal.aborted) this.report(error);
       });
-      // Restoring the old grant isn't a request to reveal it. Even an
-      // explicit recall cannot undo a hide while its response was in flight.
-      if (!restoring) window.avatarWindow.control('recall');
-      else if (next.recall && epoch === this.#visibilityEpoch) {
-        this.#awaitingRecall = true;
+      // A new selection can recall a hidden window, but a later hide
+      // during loading or release wins. Retiring the old grant changes
+      // the visibility epoch even when the user did not hide the panel.
+      const recall = restoring
+        ? next.recall && epoch === this.#visibilityEpoch
+        : this.#view.visible || this.#hiddenAt <= epoch;
+      if (recall) {
+        this.#awaitingRecall = restoring || !this.#view.visible;
         window.avatarWindow.control('recall');
       }
       if (this.#view.visible) this.#watchAppearance();
       // The next poll reconciles any outstanding pause on the restored
       // grant. Keep its heartbeat live while the earlier report settles.
-      if ((this.#view.visible || restoring) && !this.#awaitingRecall && !this.#pause) {
+      if (!this.#awaitingRecall && !this.#pause) {
         if (restoring && this.#lastVisibility) void this.#visibility().catch(this.report);
         else await this.#visibility();
       }
@@ -722,7 +726,8 @@ export class Companion {
       if (recall) void this.#visibility().catch(this.report);
       return;
     }
-    if (!this.#view.display) this.#visibilityEpoch++;
+    if (!visible) this.#hiddenAt = ++this.#visibilityEpoch;
+    else if (!this.#view.display) this.#visibilityEpoch++;
     this.#set({ visible });
     if (!visible) {
       this.stage?.pause();
