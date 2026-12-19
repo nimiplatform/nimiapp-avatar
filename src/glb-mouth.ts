@@ -37,6 +37,7 @@ function bind(node: Mesh, names: unknown[], name: Control): Binding | undefined 
 
 export function glbMouth({ scene, parser }: GLTF) {
   const bindings: Binding[] = [];
+  const surfaces = new Set<Mesh>();
   let incomplete = false;
   scene.traverseVisible((node) => {
     if (!(node instanceof Mesh)) return;
@@ -47,8 +48,10 @@ export function glbMouth({ scene, parser }: GLTF) {
     for (const key of ['jawOpen', 'mouthClose'] as const) {
       if (!names.includes(key)) continue;
       const shape = bind(node, names, key);
-      if (shape) bindings.push(shape);
-      else incomplete = true;
+      if (shape) {
+        bindings.push(shape);
+        surfaces.add(node);
+      } else incomplete = true;
     }
   });
   // The lips and mouth interior can be separate meshes. Do not drive
@@ -57,6 +60,7 @@ export function glbMouth({ scene, parser }: GLTF) {
 
   const lips = bindings.some((shape) => shape.name === 'mouthClose');
   return {
+    surfaces,
     restore() {
       for (const shape of bindings) {
         if (shape.authored === undefined) continue;

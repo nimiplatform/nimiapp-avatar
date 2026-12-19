@@ -309,6 +309,10 @@ export class Performer {
     }
   }
 
+  get mouthSurfaces() {
+    return this.#mouth?.surfaces;
+  }
+
   get canSmile() {
     return (
       !!this.onFrame || (this.#boundSmile && !(this.#playing && this.#authoredExpressions.has('happy')))

@@ -42,15 +42,21 @@ export function portraitCoverage(x: number, y: number) {
 // Loader bounds expand in both directions, even when a sleeve only folds
 // inward. Linear and stepped weight tracks reach extrema at their keys.
 // Bound each posed shape once, then blend their bounds at those keys.
-function fullBodyBounds(actor: Performer, rest: Box3) {
-  if (!actor.clip || actor.vrm) return actor.bounds;
+function cameraBounds(actor: Performer, rest: Box3) {
+  const fallback = { full: actor.bounds, portrait: actor.portraitBounds };
+  if (!actor.clip || actor.vrm) return fallback;
   const bounds = rest.clone();
+  const mouth = new Box3(),
+    motion = new Box3();
+  const untracked = new Set(actor.mouthSurfaces);
+  let aligned = untracked.size > 0;
   const point = new Vector3(),
     offset = new Vector3();
-  const pose = new Box3();
-  const add = (box: Box3, weight: number) => {
-    pose.min.addScaledVector(weight < 0 ? box.max : box.min, weight);
-    pose.max.addScaledVector(weight < 0 ? box.min : box.max, weight);
+  const pose = new Box3(),
+    speakingPose = new Box3();
+  const add = (out: Box3, box: Box3, weight: number) => {
+    out.min.addScaledVector(weight < 0 ? box.max : box.min, weight);
+    out.max.addScaledVector(weight < 0 ? box.min : box.max, weight);
   };
   for (const track of actor.clip.tracks) {
     const { nodeName, propertyName } = PropertyBinding.parseTrackName(track.name);
@@ -63,35 +69,79 @@ function fullBodyBounds(actor: Performer, rest: Box3) {
       !mesh.geometry.morphTargetsRelative ||
       (mode !== InterpolateLinear && mode !== InterpolateDiscrete)
     )
-      return actor.bounds;
+      return fallback;
     const { attributes, morphAttributes } = mesh.geometry;
     const base = attributes.position;
     const shapes = morphAttributes.position;
-    if (!shapes?.length || shapes.length !== track.getValueSize()) return actor.bounds;
+    if (!shapes?.length || shapes.length !== track.getValueSize()) return fallback;
     const neutral = new Box3().setFromBufferAttribute(base);
+    const shifts: Box3[] | undefined = untracked.delete(mesh) ? [] : undefined;
     const targets = shapes.map((shape: BufferAttribute | InterleavedBufferAttribute) => {
       const box = new Box3();
+      const delta = shifts && new Box3();
       for (let i = 0; i < base.count; i++) {
         box.expandByPoint(point.fromBufferAttribute(base, i).add(offset.fromBufferAttribute(shape, i)));
+        delta?.expandByPoint(offset);
       }
+      if (shifts && delta) shifts.push(delta);
       return box;
     });
+    if (shifts) {
+      const box = neutral.clone().applyMatrix4(mesh.matrixWorld);
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      if (!materials.some((m) => m.visible && (!m.transparent || m.opacity > 0))) aligned = false;
+      // The lips may have separate surfaces. Disjoint mouths cannot name a
+      // single portrait. Include the live jaw poses even if the clip is quiet.
+      if (
+        !mouth.isEmpty() &&
+        (box.min.x > mouth.max.x || box.max.x < mouth.min.x ||
+          box.min.y > mouth.max.y || box.max.y < mouth.min.y)
+      ) aligned = false;
+      mouth.union(box);
+      motion.union(box);
+      for (const target of targets) motion.union(target.clone().applyMatrix4(mesh.matrixWorld));
+    }
     for (let start = 0; start < track.values.length; start += targets.length) {
       pose.min.setScalar(0);
       pose.max.setScalar(0);
+      // A jaw and a head turn can both have unit weight. Bound their
+      // displacements instead of counting the mouth width three times.
+      if (shifts) speakingPose.copy(neutral);
       // base + sum(w * delta) = (1 - sum(w)) * base + sum(w * target).
       let remaining = 1;
       for (let i = 0; i < targets.length; i++) {
         const weight = track.values[start + i];
         if (!weight) continue;
-        add(targets[i], weight);
+        add(pose, targets[i], weight);
+        if (shifts) add(speakingPose, shifts[i], weight);
         remaining -= weight;
       }
-      if (remaining) add(neutral, remaining);
+      if (remaining) add(pose, neutral, remaining);
       bounds.union(pose.applyMatrix4(mesh.matrixWorld));
+      if (shifts) motion.union(speakingPose.applyMatrix4(mesh.matrixWorld));
     }
   }
-  return bounds;
+  const frames = { full: bounds, portrait: actor.portraitBounds };
+  if (frames.portrait || !aligned || untracked.size) return frames;
+  // Keep the animated mouth near the centre, with headroom above it.
+  // A scene-wide deformation or a long sweep is not a local anchor.
+  const size = mouth.getSize(new Vector3());
+  const travel = motion.getSize(new Vector3());
+  const body = bounds.getSize(new Vector3());
+  const unit = Math.max(size.x, size.y);
+  const portraitSize = new Vector3(6 * unit, 8 * unit, body.z);
+  if (
+    size.x > 0 &&
+    travel.y > 0 &&
+    Math.max(travel.x, travel.y) <= 2 * unit &&
+    portraitSize.x < body.x &&
+    portraitSize.y < body.y
+  ) {
+    const center = motion.getCenter(new Vector3());
+    center.y += unit / 2;
+    frames.portrait = new Box3().setFromCenterAndSize(center, portraitSize);
+  }
+  return frames;
 }
 
 export class Stage {
@@ -105,6 +155,7 @@ export class Stage {
   #portrait = false;
   #restX: number;
   #fullBounds: Box3;
+  #portraitBounds?: Box3;
   #last = 0;
   #pixel = new Uint8Array(4);
   #observer: ResizeObserver;
@@ -114,7 +165,9 @@ export class Stage {
     this.actor = actor;
     const rest = actor.clip && !actor.vrm ? new Box3().setFromObject(actor.root, true) : actor.bounds;
     this.#restX = (rest.min.x + rest.max.x) / 2;
-    this.#fullBounds = fullBodyBounds(actor, rest);
+    const bounds = cameraBounds(actor, rest);
+    this.#fullBounds = bounds.full;
+    this.#portraitBounds = bounds.portrait;
     const sun = new DirectionalLight(0xfff8f2, actor.vrm ? 1.6 : 1.85);
     sun.position.set(-1, 2, 3);
     this.scene.add(actor.root, sun, new HemisphereLight(0xfffaff, 0xe3deff, actor.vrm ? 1.42 : 1.9));
@@ -157,7 +210,7 @@ export class Stage {
     if (!w || !h) return;
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.setSize(w, h, false);
-    const portrait = this.actor.portraitBounds;
+    const portrait = this.#portraitBounds;
     const bounds = this.#portrait ? (portrait ?? this.actor.bounds) : this.#fullBounds;
     const size = bounds.getSize(new Vector3());
     const center = bounds.getCenter(new Vector3());

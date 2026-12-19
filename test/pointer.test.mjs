@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { bindPointer } from '../src/native.ts';
+import { glbMouth } from '../src/glb-mouth.ts';
+import { Performer } from '../src/work.ts';
 import {
   AnimationClip,
   Box3,
@@ -248,6 +250,115 @@ test('a folded sleeve cannot pull the body off center or scale it down', async (
   other.resize(410, 664);
   assert.ok(other.camera.position.x + other.camera.right > 1.08);
   assert.ok(other.camera.position.x + other.camera.left < -0.4);
+});
+
+function layeredPortrait({
+  mirror = 1,
+  reach = 0.12,
+  second = 0,
+  lift = 0,
+  scale = 1,
+  hidden = false,
+  name = 'jawOpen',
+} = {}) {
+  const root = new Group();
+  const shapes = [];
+  const tracks = [];
+  const associations = new Map();
+  const meshes = [];
+  // The upper left corner of this scene is scenery and an extended arm.
+  const body = new BufferGeometry();
+  body.setAttribute('position', new Float32BufferAttribute([-3, 2, 0, 3, -2, 0, -3, -2, 0], 3));
+  root.add(new Mesh(body));
+  for (const [i, control] of [name, 'mouthClose'].entries()) {
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new Float32BufferAttribute([-0.1, 0, 0, 0.1, 0, 0, 0, -0.03, 0], 3));
+    geometry.morphTargetsRelative = true;
+    geometry.morphAttributes.position = [
+      new Float32BufferAttribute([0, -0.03, 0, 0, -0.03, 0, 0, -0.04, 0], 3),
+      new Float32BufferAttribute([reach, 0, 0, reach, 0, 0, reach, 0, 0], 3),
+    ];
+    const mesh = new Mesh(geometry);
+    mesh.name = 'surface' + i;
+    mesh.position.set(1.55 + (i ? second : 0), -0.22 + (i ? lift : 0), 0);
+    mesh.material.visible = !hidden;
+    mesh.scale.set(scale, scale, 1);
+    mesh.morphTargetDictionary = { [control]: 0, move: 1 };
+    root.add(mesh);
+    shapes.push(mesh);
+    associations.set(mesh, { meshes: i });
+    meshes.push({ extras: { targetNames: [control, 'move'] } });
+    tracks.push(
+      new NumberKeyframeTrack(mesh.name + '.morphTargetInfluences', [0, 0.5, 1], [0, 0, 1, 1, 0, 0]),
+    );
+  }
+  root.scale.x = mirror;
+  root.updateMatrixWorld();
+  const mouth = glbMouth({ scene: root, parser: { associations, json: { meshes } } });
+  const actor = new Performer(
+    root,
+    new Box3().setFromObject(root, true),
+    undefined,
+    new AnimationClip('Listening', 1, tracks),
+    mouth,
+  );
+  return { actor, shapes };
+}
+
+test('a compact animated mouth keeps the face in close-up on either side of wide scenery', async (t) => {
+  const { Stage } = await headlessStage(t);
+  for (const mirror of [-1, 1]) {
+    const { actor, shapes } = layeredPortrait({ mirror });
+    t.after(() => actor.dispose());
+    const view = new Stage(actor);
+    const { camera } = view;
+    Object.assign(view.canvas, { style: {}, classList: { toggle() {} } });
+    for (const [w, h] of [[410, 664], [410, 544], [500, 340]]) {
+      Object.assign(view.canvas, { clientWidth: w, clientHeight: h });
+      view.portrait(false);
+      const full = [camera.top, ...camera.position.toArray()];
+      view.portrait(true);
+      camera.updateMatrixWorld();
+      assert.ok(camera.top < full[0]);
+      const near = [camera.top, ...camera.position.toArray()];
+      actor.play();
+      for (const step of [0, 0.25, 0.25, 0.25, 0.25]) {
+        actor.update(step);
+        for (const mesh of shapes) {
+          const box = new Box3().setFromObject(mesh, true);
+          for (const pt of [box.min, box.max]) {
+            pt.project(camera);
+            assert.ok(Math.abs(pt.x) < 0.65 && Math.abs(pt.y) < 0.65);
+          }
+        }
+        const eye = new Vector3(1.5 * mirror, 0.06, 0).project(camera);
+        assert.ok(Math.abs(eye.x) < 0.85 && Math.abs(eye.y) < 0.85);
+        assert.deepEqual([camera.top, ...camera.position.toArray()], near);
+      }
+      view.portrait(false);
+      assert.deepEqual([camera.top, ...camera.position.toArray()], full);
+    }
+  }
+});
+
+test('an absent, non-local, split or sweeping mouth does not move the close-up to a false anchor', async (t) => {
+  const { Stage } = await headlessStage(t);
+  for (const options of [
+    { name: 'smile' },
+    { scale: 12 },
+    { second: -0.55 },
+    { lift: 0.4 },
+    { hidden: true },
+    { reach: -2.6 },
+  ]) {
+    const { actor } = layeredPortrait(options);
+    t.after(() => actor.dispose());
+    const view = new Stage(actor);
+    Object.assign(view.canvas, { clientWidth: 410, clientHeight: 664, style: {}, classList: { toggle() {} } });
+    view.portrait(true);
+    assert.equal(view.camera.position.x, 0);
+    assert.ok(view.camera.position.y > 0);
+  }
 });
 
 test('a same-size canvas crossing DPI boundaries keeps hit coordinates tied to the backing buffer', async (t) => {
