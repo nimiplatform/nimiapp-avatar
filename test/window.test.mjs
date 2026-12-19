@@ -9,11 +9,11 @@ const electron =
   'data:text/javascript,' +
   encodeURIComponent(`
   import {EventEmitter} from 'node:events';
-  export const ipcMain=new EventEmitter(),screen=new EventEmitter(),powerMonitor=new EventEmitter();
+  export const app=new EventEmitter(),ipcMain=new EventEmitter(),screen=new EventEmitter(),powerMonitor=new EventEmitter();
   powerMonitor.getSystemIdleState=()=>'active';
   export class BrowserWindow {}
 `);
-const { ipcMain, screen, powerMonitor } = await import(electron);
+const { app, ipcMain, screen, powerMonitor } = await import(electron);
 const hooks = registerHooks({
   resolve(id, context, next) {
     if (id === 'electron') return { url: electron, shortCircuit: true };
@@ -38,6 +38,7 @@ function windowTest(t, areas) {
     webContents: Object.assign(new EventEmitter(), {
       mainFrame: {},
       getURL: () => 'app',
+      isCrashed: () => false,
       getZoomFactor: () => 1.25,
       send: (channel, ...args) => {
         if (channel === 'avatar:pointer') {
@@ -77,6 +78,9 @@ function windowTest(t, areas) {
     showInactive() {
       visible = true;
       this.emit('show');
+    },
+    show() {
+      this.showInactive();
     },
     minimize() {
       minimized = true;
@@ -121,7 +125,6 @@ function windowTest(t, areas) {
 const primary = { scaleFactor: 2, workArea: { x: 0, y: 30, width: 1440, height: 840 } };
 test('a hidden panel waits for its renderer to release the companion exactly once on normal quit', (t) => {
   const { panel, send, messages } = windowTest(t, [primary]);
-  panel.webContents.isCrashed = () => false;
   const preventDefault = t.mock.fn();
   panel.close = t.mock.fn(() => panel.emit('close', { preventDefault }));
   send('hide');
@@ -129,6 +132,8 @@ test('a hidden panel waits for its renderer to release the companion exactly onc
   assert.equal(panel.close.mock.callCount(), 0);
   send('quit');
   panel.close();
+  app.emit('did-become-active');
+  assert.equal(panel.isVisible(), false);
   assert.deepEqual(messages, [false, 'quit']);
   assert.equal(preventDefault.mock.callCount(), 2);
   send('quit-ready', { senderFrame: {} });
@@ -143,7 +148,6 @@ test('a stalled panel cannot hold exit or call back after session teardown', (t)
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const reset of [true, false]) {
     const { panel } = windowTest(t, [primary]);
-    panel.webContents.isCrashed = () => false;
     panel.close = t.mock.fn();
     panel.emit('close', { preventDefault() {} });
     t.mock.timers.tick(2000);
@@ -256,6 +260,28 @@ for (const reason of ['hide', 'minimize', 'lock-screen', 'suspend']) {
     assert.equal(messages.at(-1), true);
   });
 }
+
+test('foreground activation returns the existing window only when it is safe to show', (t) => {
+  const { panel, send, messages } = windowTest(t, [primary]);
+  send('hide');
+  powerMonitor.emit('lock-screen');
+  app.emit('did-become-active');
+  assert.equal(panel.isVisible(), false);
+  powerMonitor.emit('unlock-screen');
+  assert.equal(panel.isVisible(), false);
+  app.emit('did-become-active');
+  assert.equal(panel.isVisible(), true);
+  const count = messages.length;
+  app.emit('did-become-active');
+  assert.equal(messages.length, count);
+  panel.minimize();
+  app.emit('did-become-active');
+  assert.equal(panel.isMinimized(), false);
+  panel.emit('closed');
+  panel.hide();
+  app.emit('did-become-active');
+  assert.equal(panel.isVisible(), false);
+});
 
 test('wake and unlock are independent and neither restores a user-hidden window', (t) => {
   const { send, panel, ignored, messages } = windowTest(t, [primary]);

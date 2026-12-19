@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain, powerMonitor, screen } from 'electron';
+import { app, BrowserWindow, ipcMain, powerMonitor, screen } from 'electron';
 import { adjacentScale, companionBounds, moveBetweenWorkAreas, type WindowScale } from './placement.ts';
 
 export function attachPanel(
@@ -137,6 +137,14 @@ export function attachPanel(
   // to release media and finish its outstanding private draft writes.
   let closing: NodeJS.Timeout | undefined;
   let released = false;
+  // Home can bring the macOS process forward without a Dock reopen.
+  // Restore this same window, including its picker after a handoff.
+  function restorePanel() {
+    if (closing || released || locked || suspended || panel.isDestroyed() || visible()) return;
+    if (!trusted(panel.webContents.getURL()) || panel.webContents.isCrashed()) return;
+    if (panel.isMinimized()) panel.restore();
+    if (!panel.isVisible()) panel.show();
+  }
   function finishClose() {
     if (!closing || panel.isDestroyed()) return;
     clearTimeout(closing);
@@ -237,6 +245,7 @@ export function attachPanel(
     }
   };
   ipcMain.on('avatar:panel', command);
+  app.on('did-become-active', restorePanel);
   panel.webContents.on('did-finish-load', publish);
   panel.on('hide', blockRecall);
   panel.on('show', publish);
@@ -256,6 +265,7 @@ export function attachPanel(
     clearTimeout(closing);
     if (pendingPointer) clearImmediate(pendingPointer);
     ipcMain.off('avatar:panel', command);
+    app.off('did-become-active', restorePanel);
     screen.off('display-added', publishScreenMove);
     screen.off('display-removed', displayRemoved);
     screen.off('display-metrics-changed', fit);
