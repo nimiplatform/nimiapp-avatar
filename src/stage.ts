@@ -24,6 +24,7 @@ const side = 0.075,
   upper = 0.39,
   lower = 0.49,
   bottom = 0.88;
+const framing = 1.08;
 const portraitMask = [
   'linear-gradient(#000 ' + bottom * 100 + '%, transparent)',
   'linear-gradient(to right, transparent, #000 ' +
@@ -46,6 +47,7 @@ function cameraBounds(actor: Performer, rest: Box3) {
   const fallback = { full: actor.bounds, portrait: actor.portraitBounds };
   if (!actor.clip || actor.vrm) return fallback;
   const bounds = rest.clone();
+  const layers: Box3[] = [];
   const mouth = new Box3(),
     motion = new Box3();
   const untracked = new Set(actor.mouthSurfaces);
@@ -101,6 +103,7 @@ function cameraBounds(actor: Performer, rest: Box3) {
       motion.union(box);
       for (const target of targets) motion.union(target.clone().applyMatrix4(mesh.matrixWorld));
     }
+    const layer = new Box3();
     for (const track of tracks) {
       const mode = track.getInterpolation();
       if (
@@ -125,10 +128,12 @@ function cameraBounds(actor: Performer, rest: Box3) {
         // In that case add their displacements to the body only once.
         if (remaining < 0) pose.copy(displaced);
         else if (remaining) add(pose, neutral, remaining);
-        bounds.union(pose.applyMatrix4(mesh.matrixWorld));
+        layer.union(pose.applyMatrix4(mesh.matrixWorld));
         if (isMouth) motion.union(displaced.applyMatrix4(mesh.matrixWorld));
       }
     }
+    layers.push(layer);
+    bounds.union(layer);
   }
   const frames = { full: bounds, portrait: actor.portraitBounds };
   if (frames.portrait || !aligned || untracked.size) return frames;
@@ -148,9 +153,40 @@ function cameraBounds(actor: Performer, rest: Box3) {
   ) {
     const center = motion.getCenter(new Vector3());
     center.y += unit / 2;
-    frames.portrait = new Box3().setFromCenterAndSize(center, portraitSize);
+    frames.portrait = framePortrait(center, portraitSize, motion, layers);
   }
   return frames;
+}
+
+function framePortrait(center: Vector3, portraitSize: Vector3, motion: Box3, layers: Box3[]) {
+  const frame = new Box3().setFromCenterAndSize(center, portraitSize);
+  // Use nearby layers spanning the mouth's horizontal range above the lips.
+  // Keep the hair and face in view without fitting the scenery or torso.
+  const outline = new Box3();
+  for (const layer of layers) {
+    if (
+      layer.max.y > center.y &&
+      layer.min.y >= frame.min.y &&
+      layer.min.y < frame.max.y &&
+      layer.min.x < motion.max.x &&
+      layer.max.x > motion.min.x &&
+      layer.max.x - layer.min.x <= portraitSize.y &&
+      layer.max.y - layer.min.y <= portraitSize.y
+    )
+      outline.union(layer);
+  }
+  if (outline.isEmpty()) return frame;
+
+  // Include the edge fade when fitting the animated silhouette.
+  const clear = framing * (1 - 2 * side);
+  const half = Math.max(portraitSize.x * clear, outline.max.x - outline.min.x) / 2;
+  const x = MathUtils.clamp(center.x, outline.max.x - half, outline.min.x + half);
+  frame.min.x = x - half / clear;
+  frame.max.x = x + half / clear;
+  frame.max.y = Math.max(frame.max.y, outline.max.y);
+  // Keep the lower third available for the chin and controls.
+  frame.min.y = motion.min.y - (frame.max.y - motion.min.y) / 2;
+  return frame;
 }
 
 export class Stage {
@@ -223,11 +259,15 @@ export class Stage {
     const bounds = this.#portrait ? (portrait ?? this.actor.bounds) : this.#fullBounds;
     const size = bounds.getSize(new Vector3());
     const center = bounds.getCenter(new Vector3());
-    let radius = Math.max(size.y, (size.x * h) / w) * 0.54;
+    const height = Math.max(size.y, (size.x * h) / w);
+    let radius = (height * framing) / 2;
     if (this.#portrait && !portrait) {
       radius *= 0.38;
       center.x = this.#restX;
       center.y = this.actor.bounds.max.y - radius * 0.8;
+    } else if (this.#portrait && !this.actor.portraitBounds) {
+      // Let a taller chat area reveal more shoulders below the face.
+      center.y -= ((height - size.y) * framing) / 2;
     } else if (!this.#portrait) {
       // Spend spare width on centring the resting body, never by reducing
       // the scale or the margin needed by a wider motion.

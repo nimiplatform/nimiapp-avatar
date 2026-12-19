@@ -45,7 +45,10 @@ export function captionLines(
     );
   const turnId = state.textTurnId;
   const delta = !spoken && turnId ? transientByTurn[turnId]?.text : '';
-  const visible = history ? messages : spoken ? [spoken] : messages.slice(-2);
+  // An interruption notice needs its own message. Once a new turn
+  // starts, the previous outcome stays with that turn in history.
+  const latest = messages.at(-1)?.turnId;
+  const visible = history ? messages : spoken ? [spoken] : messages.slice(-2).filter(m => m.turnId === latest);
   const lines: Caption[] = [];
   for (const item of visible) {
     const { partial, turn, textPending } = localAppConversationMessageState(projection, item);

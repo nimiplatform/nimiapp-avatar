@@ -383,6 +383,54 @@ test('a compact animated mouth keeps the face in close-up on either side of wide
   }
 });
 
+test('a moving outline stays clear of the portrait edges as chat opens above the shoulders', async (t) => {
+  const { Stage } = await headlessStage(t);
+  for (const mirror of [-1, 1]) {
+    const { actor, shapes } = layeredPortrait({ mirror });
+    t.after(() => actor.dispose());
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new Float32BufferAttribute([0.84, -0.2, 0, 1.4, 0.76, 0, 2.1, -0.3, 0], 3));
+    geometry.morphTargetsRelative = true;
+    geometry.morphAttributes.position = [
+      new Float32BufferAttribute([-0.06, 0, 0, 0, 0.08, 0, 0, 0, 0], 3),
+    ];
+    const hair = new Mesh(geometry);
+    hair.name = 'layer';
+    actor.root.add(hair);
+    actor.root.updateMatrixWorld();
+    actor.clip.tracks.push(new NumberKeyframeTrack('layer.morphTargetInfluences', [0, 0.5, 1], [0, 1, 0]));
+    const view = new Stage(actor);
+    Object.assign(view.canvas, { style: {}, classList: { toggle() {} } });
+    let initial;
+    for (const [w, h] of [[410, 664], [410, 544], [410, 495], [410, 415], [500, 300], [310, 538]]) {
+      Object.assign(view.canvas, { clientWidth: w, clientHeight: h });
+      view.portrait(true);
+      const camera = view.camera;
+      camera.updateMatrixWorld();
+      const scale = h / (2 * camera.top);
+      const top = (camera.position.y + camera.top) * scale;
+      initial ??= { scale, top };
+      if (w === 410 && h >= 495) {
+        assert.ok(Math.abs(scale - initial.scale) < 1e-5);
+        assert.ok(Math.abs(top - initial.top) < 1e-5);
+      }
+      actor.play();
+      for (const dt of [0, 0.5, 0.5]) {
+        actor.update(dt);
+        for (const mesh of [hair, ...shapes]) {
+          const box = new Box3().setFromObject(mesh, true);
+          for (const corner of [box.min, box.max]) {
+            const screen = corner.project(camera);
+            assert.ok(Math.abs(screen.x) < 0.86 && screen.y < 1);
+            assert.ok(screen.y > -0.34);
+          }
+        }
+        assert.ok(camera.right < 2);
+      }
+    }
+  }
+});
+
 test('an absent, non-local, split or sweeping mouth does not move the close-up to a false anchor', async (t) => {
   const { Stage } = await headlessStage(t);
   for (const options of [

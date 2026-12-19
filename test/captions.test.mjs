@@ -94,6 +94,26 @@ test('committed text survives a later turn interruption and remains readable', (
   );
 });
 
+test('a new request never inherits a clipped reply or the last interruption marker', () => {
+  for (const status of ['completed', 'interrupted', 'failed']) {
+    const previous = { ...prior, role: 'user' };
+    const messages = status === 'completed' ? [prior, user] : [previous, user];
+    const view = seedCanonicalConversationProjection({
+      ...anchor, throughSequence: '8',
+      state: { textTurnId: user.turnId },
+      turns: [{ turnId: prior.turnId, status }, { turnId: user.turnId, status: 'active' }],
+      messages, actions: [], voices: [],
+    });
+    assert.deepEqual(captionLines(view, false).map(row => row.key), [user.messageId]);
+    const history = captionLines(view, true);
+    assert.equal(history[0].key, prior.messageId);
+    if (status !== 'completed') assert.equal(history[1].role, 'outcome');
+    assert.equal(history.at(-1).key, user.messageId);
+    const live = advance(view, '9', { type: 'text-delta', delta: '新回答' });
+    assert.deepEqual(captionLines(live, false).map(row => row.role), ['user', 'assistant']);
+  }
+});
+
 test('an admitted message with no reply shows the failure live and after reopen', () => {
   const live = advance(recover('active', [], user.turnId), '9', {
     type: 'turn-failed',

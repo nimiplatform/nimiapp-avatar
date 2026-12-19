@@ -4,7 +4,7 @@ Open Nimi Avatar, choose a partner and confirm **在这里显示**. You can also
 
 When previewing a local VRM 1.0 body, choose **加动作** to add a matching VRMA or **换动作** to try a different take. Check the motion and body names at the top. If a motion is incompatible, the previous preview remains available. This only changes the local preview.
 
-Drag the character to move the window. Click it or focus it and press Enter to chat. Press Escape or the down arrow to fold the conversation without losing your draft.
+Drag the character to move the window. Click it or focus it and press Enter to chat. The captions follow the current turn or the reply being read. **最近对话** shows earlier turns, including interruptions. Press Escape or the down arrow to fold the conversation without losing your draft.
 
 Right-click the character or press Command+, (Ctrl+, on Windows) to open the separate controls window. Drag the title to reposition it. Escape or the close button closes the controls and keeps your conversation in place. Switch partners, resize, pin, move to the next screen or mute this window. Asking a partner to stay quiet applies across apps. Hiding stops recording and playback. Stop displaying the partner to return to your partner list. If the display ends elsewhere while the character is idle, the window tucks away. The Nimi Avatar menu bar or tray icon can bring the character back and open the controls or Nimi Center.
 

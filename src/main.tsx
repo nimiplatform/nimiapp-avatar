@@ -1016,6 +1016,18 @@ function Panel({ view }: { view: View }) {
                         }}
                         onChange={(event) => conversation?.edit(event.target.value)}
                       />
+                      {turn && (
+                        <button
+                          type="button"
+                          className="interrupt"
+                          title="打断回复"
+                          aria-label="打断回复"
+                          onClick={() => run(conversation?.interrupt(turn))}
+                        >
+                          <Hand />
+                          打断
+                        </button>
+                      )}
                       <button
                         type="button"
                         title="录音"
@@ -1045,13 +1057,7 @@ function Panel({ view }: { view: View }) {
                       >
                         {chat.sending ? <Ellipsis /> : <ArrowUp />}
                       </button>
-                    </form>{' '}
-                    {turn && (
-                      <button onClick={() => run(companion.chat?.interrupt(turn))}>
-                        <Hand />
-                        打断回复
-                      </button>
-                    )}
+                    </form>
                     {!display.quiet && !view.muted && display.autoplay && !display.canPlay && (
                       <small>自动播报已暂停。</small>
                     )}

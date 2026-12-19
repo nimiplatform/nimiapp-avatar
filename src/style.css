@@ -540,6 +540,15 @@ header button:hover,
   min-height: 0;
   pointer-events: none;
 }
+/* Reserve one reading area while a reply arrives. Changes in its line
+   count or the switch to a spoken caption must not rescale the character. */
+.captions:not(.archive) {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  line-height: 1.55;
+  height: min(31vh, round(down, 18vh, 1lh) + 59px);
+}
 .sr-only {
   position: absolute;
   clip-path: inset(50%);
@@ -558,13 +567,11 @@ header button:hover,
 }
 .latest {
   overflow-anchor: none;
-  line-height: 1.55;
-  /* Two bubbles need both insets, borders and their gap in addition to the lines. */
   padding-block: 6px;
-  max-height: min(31vh, round(down, 18vh, 1lh) + 59px);
 }
 .latest[data-scrollable] {
   pointer-events: auto;
+  mask-image: linear-gradient(transparent 5px, #000 13px);
 }
 .captions ::-webkit-scrollbar {
   width: 8px;
@@ -663,6 +670,13 @@ form .primary {
 form button {
   padding: 6px;
   color: var(--muted);
+}
+form .interrupt {
+  gap: 4px;
+  padding-inline: 8px;
+  background: var(--paper);
+  color: var(--accent);
+  font-weight: 600;
 }
 form button:hover {
   background: var(--paper);
