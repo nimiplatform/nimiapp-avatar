@@ -29,9 +29,9 @@ contextBridge.exposeInMainWorld('avatarWindow', {
       ipcRenderer.removeListener('avatar:control-action', onAction);
     };
   },
-  observeMenu: (onChange: (action: 'controls' | 'center') => void) => {
+  observeMenu: (onChange: (action: 'controls' | 'center' | 'quit') => void) => {
     const listener = (_event: Electron.IpcRendererEvent, action: unknown) => {
-      if (action === 'controls' || action === 'center') onChange(action);
+      if (action === 'controls' || action === 'center' || action === 'quit') onChange(action);
     };
     ipcRenderer.on('avatar:menu', listener);
     return () => {

@@ -2844,6 +2844,103 @@ for (const [reasonCode, message] of [
   );
 }
 
+for (const verdict of ['accepted', 'refused']) {
+  test('a receipt arriving as the display closes settles the original draft once: ' + verdict, async (t) => {
+    const receipt = Promise.withResolvers();
+    const r = admissionTest(t, () => receipt.promise, verdict === 'refused' ? '  你好  ' : '');
+    await turn();
+    const chat = r.companion.chat;
+    if (verdict === 'accepted') chat.edit('  你好  ');
+    const sending = chat.send();
+    await turn();
+    assert.equal(r.submitted.length, 1);
+    const closing = r.companion.stop();
+    if (verdict === 'accepted') receipt.resolve({ turnId: 'first' });
+    else receipt.reject({ reasonCode: 'AGENT_BUSY' });
+    await Promise.all([sending, closing]);
+    assert.equal(r.state().chat.text, '');
+    assert.equal(r.state().chat.refusal, undefined);
+    r.switch();
+    r.successor.resolve(r.next);
+    await r.poll();
+    const expected = verdict === 'accepted' ? '' : '  你好  ';
+    assert.equal(r.state().chat.status, 'ready');
+    assert.equal(r.state().chat.pending, null);
+    assert.equal(r.state().chat.text, expected);
+    assert.equal(r.writes.at(-1).draft, expected);
+    assert.equal(r.writes.at(-1).submission, null);
+    assert.equal(r.submitted.length, 1);
+  });
+}
+
+test('closing after dispatch keeps a refused transcript with its original draft only', async (t) => {
+  const receipt = Promise.withResolvers();
+  const r = admissionTest(t, () => receipt.promise, '原文');
+  await turn();
+  const capture = recordingFor(r, async () => ({ text: '录音' }));
+  await capture.start();
+  const sending = capture.finish((text, signal) => r.companion.chat.send(text, signal));
+  await turn();
+  assert.equal(r.submitted.length, 1);
+  const closing = r.companion.stop();
+  receipt.reject({ reasonCode: 'AGENT_BUSY' });
+  await Promise.all([sending, closing]);
+  assert.equal(r.writes.at(-1).submission, null);
+  assert.equal(r.writes.at(-1).draft, '原文 录音');
+  assert.equal(r.state().chat.text, '');
+  assert.equal(r.submitted.length, 1);
+});
+
+test('revocation forbids a final receipt write even while the old display is closing', async (t) => {
+  const receipt = Promise.withResolvers();
+  const r = admissionTest(t, () => receipt.promise, '上一位伙伴');
+  await turn();
+  const sending = r.companion.chat.send();
+  await turn();
+  assert.equal(r.writes.length, 1);
+  const closing = r.companion.stop();
+  r.lifetime.abort();
+  receipt.resolve({ turnId: 'first' });
+  await Promise.all([sending, closing]);
+  assert.equal(r.writes.length, 1);
+  assert.equal(r.state().chat.text, '');
+  assert.equal(r.state().chat.pending, null);
+  assert.equal(r.submitted.length, 1);
+});
+
+test('pasting the same sentence once keeps a separate draft after checking a lost receipt', async (t) => {
+  const receipt = Promise.withResolvers();
+  const r = admissionTest(t, () => receipt.promise, '你好');
+  await turn();
+  const chat = r.companion.chat;
+  const sending = chat.send();
+  await turn();
+  const { requestId } = r.submitted[0].arguments[0];
+  chat.edit('你好');
+  receipt.reject(Error('lost receipt'));
+  await assert.rejects(sending, /核对/);
+  await turn();
+  assert.equal(r.state().chat.unsaved, false);
+  assert.equal(r.state().chat.text, '你好');
+  assert.equal(r.writes.at(-1).submission.requestId, requestId);
+  assert.equal(r.writes.at(-1).draft, '你好');
+  r.switch();
+  r.successor.resolve(r.next);
+  await r.poll();
+  assert.equal(r.state().chat.pending.requestId, requestId);
+  const snapshot = r.client.conversation.snapshot;
+  r.client.conversation.snapshot = async () => ({
+    ...(await snapshot()),
+    turns: [{ requestId, turnId: 'first' }],
+  });
+  await r.companion.chat.reconcile(false);
+  assert.equal(r.state().chat.pending, null);
+  assert.equal(r.state().chat.text, '你好');
+  assert.equal(r.writes.at(-1).submission, null);
+  assert.equal(r.writes.at(-1).draft, '你好');
+  assert.equal(r.submitted.length, 1);
+});
+
 for (const verdict of ['accepted', 'unknown']) {
   test('the input is free for the next sentence while admission is pending: ' + verdict, async (t) => {
     const receipt = Promise.withResolvers();

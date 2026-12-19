@@ -164,13 +164,19 @@ app.on('window-all-closed', () => {
   if (!resettingRenderer && BrowserWindow.getAllWindows().length === 0) app.quit();
 });
 app.on('before-quit', () => {
+  if (quitting) return;
   quitting = true;
   tray?.destroy();
 });
 
 function resetAccountScopedRenderer(): void {
   const windows = BrowserWindow.getAllWindows();
-  if (quitting || windows.length === 0) return;
+  if (windows.length === 0) return;
+  if (quitting) {
+    // Revocation takes precedence over the ordinary close grace period.
+    for (const window of windows) if (!window.isDestroyed()) window.destroy();
+    return;
+  }
   resettingRenderer = true;
   try {
     for (const window of windows) window.destroy();

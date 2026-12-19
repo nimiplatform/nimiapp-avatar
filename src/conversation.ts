@@ -219,7 +219,9 @@ export class Conversation {
         return;
       }
       const clearSubmittedText = () => {
-        if (!signal && revision === this.#draft.revision && !this.#closed) this.#setDraft('');
+        // Closing retires the view before Kit finishes its last local write.
+        // Acknowledge only after consuming the exact submitted revision.
+        if (!signal && revision === this.#draft.revision && this.#owner.isCurrent()) this.#setDraft('');
       };
       try {
         await this.#client.conversation.send({
@@ -230,7 +232,7 @@ export class Conversation {
       } catch (error) {
         const reason = agentSubmissionRejection(error);
         if (reason) {
-          if (this.#closed || !this.#owner.isCurrent()) return;
+          if (!this.#owner.isCurrent()) return;
           // Clear the submission and retain any transcript in a single Kit
           // write. A newer typed draft always wins over the original input.
           const kept = signal ? this.#retainTranscript(value) : '';
@@ -301,7 +303,7 @@ export class Conversation {
     if (
       !this.#owner.isCurrent() ||
       this.#state.unsaved ||
-      (!this.#state.saving && !this.#preparing && !this.#draft.revision)
+      (!this.#state.saving && !this.#state.sending && !this.#draft.revision)
     ) {
       store.close();
       return;

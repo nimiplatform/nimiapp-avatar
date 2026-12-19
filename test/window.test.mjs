@@ -113,6 +113,52 @@ function windowTest(t, areas) {
 }
 
 const primary = { scaleFactor: 2, workArea: { x: 0, y: 30, width: 1440, height: 840 } };
+test('a hidden panel waits for its renderer to release the companion exactly once on normal quit', (t) => {
+  const { panel, send, messages } = windowTest(t, [primary]);
+  panel.webContents.isCrashed = () => false;
+  const preventDefault = t.mock.fn();
+  panel.close = t.mock.fn(() => panel.emit('close', { preventDefault }));
+  send('hide');
+  send('quit-ready');
+  assert.equal(panel.close.mock.callCount(), 0);
+  send('quit');
+  panel.close();
+  assert.deepEqual(messages, [false, 'quit']);
+  assert.equal(preventDefault.mock.callCount(), 2);
+  send('quit-ready', { senderFrame: {} });
+  assert.equal(panel.close.mock.callCount(), 2);
+  send('quit-ready');
+  send('quit-ready');
+  assert.equal(panel.close.mock.callCount(), 3);
+  assert.equal(preventDefault.mock.callCount(), 2);
+});
+
+test('a stalled panel cannot hold exit or call back after session teardown', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const reset of [true, false]) {
+    const { panel } = windowTest(t, [primary]);
+    panel.webContents.isCrashed = () => false;
+    panel.close = t.mock.fn();
+    panel.emit('close', { preventDefault() {} });
+    t.mock.timers.tick(2000);
+    assert.equal(panel.close.mock.callCount(), 0);
+    if (reset) panel.emit('closed');
+    t.mock.timers.tick(2000);
+    assert.equal(panel.close.mock.callCount(), reset ? 0 : 1);
+  }
+});
+
+test('a crashed or untrusted document is never asked to release a session', (t) => {
+  const { panel, messages } = windowTest(t, [primary]);
+  const event = { preventDefault: () => assert.fail('close was delayed') };
+  panel.webContents.isCrashed = () => true;
+  panel.emit('close', event);
+  panel.webContents.isCrashed = () => false;
+  panel.webContents.getURL = () => 'other';
+  panel.emit('close', event);
+  assert.deepEqual(messages, []);
+});
+
 for (const neighbor of [
   { scaleFactor: 1, workArea: { x: -1920, y: -120, width: 1920, height: 1030 } },
   { scaleFactor: 1.25, workArea: { x: 1440, y: 30, width: 1536, height: 824 } },

@@ -44,9 +44,8 @@ const run = (operation: Promise<unknown> | undefined) => {
   void operation?.catch(companion.report);
 };
 const hide = () => native.control('hide');
-const exit = () => {
-  void companion.dispose().finally(() => native.control('quit'));
-};
+let closing: Promise<void> | undefined;
+const dispose = () => (closing ??= companion.dispose().catch(companion.report));
 const pick = (files: FileList | null) => {
   if (files?.length) run(companion.preview([...files]));
 };
@@ -336,7 +335,7 @@ function Panel({ view }: { view: View }) {
         hide();
         break;
       case 'quit':
-        exit();
+        native.control('quit');
         break;
       case 'motion':
         if (display && view.hasMotion) stage?.actor.play();
@@ -432,7 +431,10 @@ function Panel({ view }: { view: View }) {
   useEffect(() => {
     companion.onReleased = (last) => released(last);
     const stopVisibility = native.observe(() => setAwaitingHide(false));
-    const unsubscribe = native.observeMenu((command) => showMenu(command));
+    const unsubscribe = native.observeMenu((command) => {
+      if (command === 'quit') void dispose().then(() => native.control('quit-ready'));
+      else showMenu(command);
+    });
     const stopControls = native.observeControlAction((owner, command) => handleControl(owner, command));
     const key = (event: KeyboardEvent) => keyboard(event);
     window.addEventListener('keydown', key);
@@ -1066,7 +1068,7 @@ function Panel({ view }: { view: View }) {
 root.render(<Panel view={emptyView} />);
 bindPointer(() => companion.stage);
 native.observe(companion.visible);
-window.addEventListener('pagehide', () => void companion.dispose());
+window.addEventListener('pagehide', () => void dispose());
 void waitForNimiShell()
   .then((shell) => {
     shell.addEventListener('nimi:scope-change', (event) => companion.connect(event.detail.scope));

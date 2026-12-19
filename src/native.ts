@@ -16,7 +16,8 @@ declare global {
           | 'larger'
           | 'smaller'
           | 'next-screen'
-          | 'quit',
+          | 'quit'
+          | 'quit-ready',
       ): void;
       control(action: 'grab' | 'drop', pointerId: number): void;
       control(action: 'move', pointerId: number, dx: number, dy: number): void;
@@ -26,7 +27,7 @@ declare global {
       setControls(generation: string, state: ControlSettings): void;
       openControls(focus: boolean): void;
       observeControlAction(listener: (generation: string, action: ControlAction) => void): () => void;
-      observeMenu(listener: (action: 'controls' | 'center') => void): () => void;
+      observeMenu(listener: (action: 'controls' | 'center' | 'quit') => void): () => void;
       observeScreenMove(listener: (available: boolean) => void): () => void;
       observe(listener: (visible: boolean, cursor?: { x: number; y: number }) => void): () => void;
     };

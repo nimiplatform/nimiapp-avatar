@@ -128,6 +128,25 @@ export function attachPanel(
     dragging = undefined;
     fit();
   }
+  // A tray quit and a window close must give the same renderer a chance
+  // to release media and finish its outstanding private draft writes.
+  let closing: NodeJS.Timeout | undefined;
+  let released = false;
+  function finishClose() {
+    if (!closing || panel.isDestroyed()) return;
+    clearTimeout(closing);
+    closing = undefined;
+    released = true;
+    panel.close();
+  }
+  panel.on('close', (event) => {
+    if (released || panel.webContents.isCrashed() || !trusted(panel.webContents.getURL())) return;
+    event.preventDefault();
+    if (closing) return;
+    // A stalled renderer cannot block normal exit indefinitely.
+    closing = setTimeout(finishClose, 4000);
+    panel.webContents.send('avatar:menu', 'quit');
+  });
   const command = (
     event: Electron.IpcMainEvent,
     action: unknown,
@@ -205,6 +224,9 @@ export function attachPanel(
       case 'quit':
         panel.close();
         break;
+      case 'quit-ready':
+        finishClose();
+        break;
     }
   };
   ipcMain.on('avatar:panel', command);
@@ -223,6 +245,7 @@ export function attachPanel(
   powerMonitor.on('lock-screen', lock);
   powerMonitor.on('unlock-screen', unlock);
   panel.once('closed', () => {
+    clearTimeout(closing);
     if (pendingPointer) clearImmediate(pendingPointer);
     ipcMain.off('avatar:panel', command);
     screen.off('display-added', publishScreenMove);
