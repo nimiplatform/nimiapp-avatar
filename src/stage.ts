@@ -53,40 +53,40 @@ function cameraBounds(actor: Performer, rest: Box3) {
   const point = new Vector3(),
     offset = new Vector3();
   const pose = new Box3(),
-    speakingPose = new Box3();
+    displaced = new Box3();
   const add = (out: Box3, box: Box3, weight: number) => {
     out.min.addScaledVector(weight < 0 ? box.max : box.min, weight);
     out.max.addScaledVector(weight < 0 ? box.min : box.max, weight);
   };
-  for (const track of actor.clip.tracks) {
-    const { nodeName, propertyName } = PropertyBinding.parseTrackName(track.name);
+  const all = actor.clip.tracks.concat(actor.idle?.tracks ?? []);
+  for (const [name, tracks] of Map.groupBy(all, (track) => track.name)) {
+    const { nodeName, propertyName } = PropertyBinding.parseTrackName(name);
     const mesh = PropertyBinding.findNode(actor.root, nodeName);
-    const mode = track.getInterpolation();
     if (
       propertyName !== 'morphTargetInfluences' ||
       !(mesh instanceof Mesh) ||
       mesh instanceof SkinnedMesh ||
-      !mesh.geometry.morphTargetsRelative ||
-      (mode !== InterpolateLinear && mode !== InterpolateDiscrete)
+      !mesh.geometry.morphTargetsRelative
     )
       return fallback;
     const { attributes, morphAttributes } = mesh.geometry;
     const base = attributes.position;
     const shapes = morphAttributes.position;
-    if (!shapes?.length || shapes.length !== track.getValueSize()) return fallback;
+    if (!shapes?.length) return fallback;
     const neutral = new Box3().setFromBufferAttribute(base);
-    const shifts: Box3[] | undefined = untracked.delete(mesh) ? [] : undefined;
+    const isMouth = untracked.delete(mesh);
+    const shifts: Box3[] = [];
     const targets = shapes.map((shape: BufferAttribute | InterleavedBufferAttribute) => {
       const box = new Box3();
-      const delta = shifts && new Box3();
+      const delta = new Box3();
       for (let i = 0; i < base.count; i++) {
         box.expandByPoint(point.fromBufferAttribute(base, i).add(offset.fromBufferAttribute(shape, i)));
-        delta?.expandByPoint(offset);
+        delta.expandByPoint(offset);
       }
-      if (shifts && delta) shifts.push(delta);
+      shifts.push(delta);
       return box;
     });
-    if (shifts) {
+    if (isMouth) {
       const box = neutral.clone().applyMatrix4(mesh.matrixWorld);
       const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       if (!materials.some((m) => m.visible && (!m.transparent || m.opacity > 0))) aligned = false;
@@ -101,24 +101,33 @@ function cameraBounds(actor: Performer, rest: Box3) {
       motion.union(box);
       for (const target of targets) motion.union(target.clone().applyMatrix4(mesh.matrixWorld));
     }
-    for (let start = 0; start < track.values.length; start += targets.length) {
-      pose.min.setScalar(0);
-      pose.max.setScalar(0);
-      // A jaw and a head turn can both have unit weight. Bound their
-      // displacements instead of counting the mouth width three times.
-      if (shifts) speakingPose.copy(neutral);
-      // base + sum(w * delta) = (1 - sum(w)) * base + sum(w * target).
-      let remaining = 1;
-      for (let i = 0; i < targets.length; i++) {
-        const weight = track.values[start + i];
-        if (!weight) continue;
-        add(pose, targets[i], weight);
-        if (shifts) add(speakingPose, shifts[i], weight);
-        remaining -= weight;
+    for (const track of tracks) {
+      const mode = track.getInterpolation();
+      if (
+        shapes.length !== track.getValueSize() ||
+        (mode !== InterpolateLinear && mode !== InterpolateDiscrete)
+      )
+        return fallback;
+      for (let start = 0; start < track.values.length; start += targets.length) {
+        pose.min.setScalar(0);
+        pose.max.setScalar(0);
+        displaced.copy(neutral);
+        // base + sum(w * delta) = (1 - sum(w)) * base + sum(w * target).
+        let remaining = 1;
+        for (let i = 0; i < targets.length; i++) {
+          const weight = track.values[start + i];
+          if (!weight) continue;
+          add(pose, targets[i], weight);
+          add(displaced, shifts[i], weight);
+          remaining -= weight;
+        }
+        // Breathing, shoulder lift and blinking can all have unit weight.
+        // In that case add their displacements to the body only once.
+        if (remaining < 0) pose.copy(displaced);
+        else if (remaining) add(pose, neutral, remaining);
+        bounds.union(pose.applyMatrix4(mesh.matrixWorld));
+        if (isMouth) motion.union(displaced.applyMatrix4(mesh.matrixWorld));
       }
-      if (remaining) add(pose, neutral, remaining);
-      bounds.union(pose.applyMatrix4(mesh.matrixWorld));
-      if (shifts) motion.union(speakingPose.applyMatrix4(mesh.matrixWorld));
     }
   }
   const frames = { full: bounds, portrait: actor.portraitBounds };

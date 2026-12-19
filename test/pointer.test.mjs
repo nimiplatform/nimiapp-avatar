@@ -245,11 +245,53 @@ test('a folded sleeve cannot pull the body off center or scale it down', async (
   view.resize(410, 664);
   assert.ok(Math.abs(view.camera.position.x) < 1e-6);
   assert.ok(Math.abs(view.camera.top - ((1.63 * 664) / 410) * 0.54 * 0.38) < 1e-6);
-  track.values[1] = -1;
-  const other = new Stage({ root, clip: new AnimationClip('Listening', 1, [track]), bounds });
-  other.resize(410, 664);
-  assert.ok(other.camera.position.x + other.camera.right > 1.08);
-  assert.ok(other.camera.position.x + other.camera.left < -0.4);
+  const reach = track.clone();
+  reach.values[1] = -1;
+  for (const idleReaches of [true, false]) {
+    const other = new Stage({
+      root,
+      clip: new AnimationClip('Listening', 1, [idleReaches ? track : reach]),
+      idle: new AnimationClip('Idle', 1, [idleReaches ? reach : track]),
+      bounds,
+    });
+    other.resize(410, 664);
+    assert.ok(other.camera.position.x + other.camera.right > 1.08);
+    assert.ok(other.camera.position.x + other.camera.left < -0.4);
+  }
+});
+
+test('breathing and a simultaneous shoulder lift do not multiply the size of the resting body', async (t) => {
+  const { Stage } = await headlessStage(t);
+  const root = new Group();
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute([-0.4, -1, 0, 0, 1, 0, 0.4, -1, 0], 3));
+  geometry.morphTargetsRelative = true;
+  geometry.morphAttributes.position = [0.04, 0.12].map(
+    (dy) => new Float32BufferAttribute([0, 0, 0, 0, dy, 0, 0, 0, 0], 3),
+  );
+  const mesh = new Mesh(geometry);
+  mesh.name = 'shoulder';
+  root.add(mesh);
+  const motion = (name, lift) =>
+    new AnimationClip(name, 1, [
+      new NumberKeyframeTrack('shoulder.morphTargetInfluences', [0, 0.5, 1], [0, 0, 1, lift, 0, 0]),
+    ]);
+  const actor = new Performer(
+    root,
+    new Box3().setFromObject(root, true),
+    undefined,
+    motion('Listening', 0),
+    undefined,
+    motion('Idle', 1),
+  );
+  t.after(() => actor.dispose());
+  const view = new Stage(actor);
+  view.resize(410, 664);
+  actor.update(0.5);
+  const top = mesh.getVertexPosition(1, new Vector3()).y;
+  assert.ok(Math.abs(top - 1.16) < 1e-6);
+  assert.ok(Math.abs(view.camera.top - (top + 1) * 0.54) < 1e-6);
+  assert.ok(Math.abs(view.camera.position.y - (top - 1) / 2) < 1e-6);
 });
 
 function layeredPortrait({

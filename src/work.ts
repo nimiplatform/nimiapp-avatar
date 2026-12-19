@@ -3,12 +3,14 @@ import {
   AnimationMixer,
   Box3,
   Group,
+  InterpolateLinear,
   LoadingManager,
   LoopOnce,
+  Mesh,
   SkinnedMesh,
   Vector3,
 } from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import {
   VRMExpressionMorphTargetBind,
   VRMLoaderPlugin,
@@ -185,6 +187,44 @@ function checkClip(clip: AnimationClip) {
   }
 }
 
+// Idle is optional. Only loop a neutral-to-neutral take on visible mesh
+// weights. In particular, a talking animation cannot own the resting jaw.
+function idleClip({ scene, animations, parser }: GLTF) {
+  const clips = animations.filter((clip) => clip.name === 'Idle');
+  if (clips.length !== 1) return;
+  const [idle] = clips;
+  if (idle.duration === 0) return;
+  checkClip(idle);
+  const layers = new Map<string, Mesh>();
+  scene.traverseVisible((node) => {
+    if (node instanceof Mesh) layers.set((node.name || node.uuid) + '.morphTargetInfluences', node);
+  });
+  let moving = false;
+  for (const track of idle.tracks) {
+    const mesh = layers.get(track.name);
+    const rest = mesh?.morphTargetInfluences;
+    if (
+      !rest ||
+      rest.length !== track.getValueSize() ||
+      track.getInterpolation() !== InterpolateLinear ||
+      track.times[0] !== 0
+    )
+      return;
+    layers.delete(track.name);
+    const index = parser.associations.get(mesh)?.meshes;
+    const names: unknown = index == null ? undefined : parser.json.meshes[index].extras?.targetNames;
+    for (let i = 0; i < track.values.length; i++) {
+      const key = i % rest.length;
+      if (track.values[i] === Math.fround(rest[key])) continue;
+      const name = Array.isArray(names) ? names[key] : undefined;
+      if (i < rest.length || i >= track.values.length - rest.length || name === 'jawOpen' || name === 'mouthClose')
+        return;
+      moving = true;
+    }
+  }
+  if (moving) return idle;
+}
+
 export async function loadWork(work: Work) {
   const json = glb(work.body);
   const vrmAsset = Boolean(json.extensions?.VRMC_vrm || json.extensions?.VRM);
@@ -221,7 +261,14 @@ export async function loadWork(work: Work) {
     if (bounds.isEmpty() || !Number.isFinite(bounds.getSize(new Vector3()).length())) {
       throw new Error('作品没有可用的身体几何');
     }
-    return new Performer(loaded.scene, bounds, vrm, clip, vrm ? undefined : glbMouth(loaded));
+    return new Performer(
+      loaded.scene,
+      bounds,
+      vrm,
+      clip,
+      vrm ? undefined : glbMouth(loaded),
+      vrm ? undefined : idleClip(loaded),
+    );
   } catch (error) {
     VRMUtils.deepDispose(loaded.scene);
     throw error;
@@ -248,6 +295,7 @@ export class Performer {
   portraitBounds?: Box3;
   readonly vrm?: VRM;
   readonly clip?: AnimationClip;
+  readonly idle?: AnimationClip;
   readonly mixer: AnimationMixer;
   readonly notices: string[] = [];
   readonly mouthNotice?: string;
@@ -270,12 +318,14 @@ export class Performer {
     vrm?: VRM,
     clip?: AnimationClip,
     mouth?: ReturnType<typeof glbMouth>,
+    idle?: AnimationClip,
   ) {
     this.#mouth = mouth;
     this.root = root;
     this.bounds = bounds;
     this.vrm = vrm;
     this.clip = clip;
+    this.idle = idle;
     this.mixer = new AnimationMixer(root);
     root.traverse((node) => {
       if (node instanceof SkinnedMesh) node.frustumCulled = false;
@@ -332,15 +382,26 @@ export class Performer {
   setEmotion(name: string) {
     this.#emotion = name;
   }
-  play() {
+  play({ fromRest = false } = {}) {
     if (!this.clip) {
       this.onListen?.();
       if (this.onListen) this.#setPlaying(true);
       return;
     }
-    this.stop();
+    const idle = this.idle && this.mixer.existingAction(this.idle);
+    const listening = this.mixer.clipAction(this.clip);
+    if (!fromRest && idle?.isRunning()) {
+      // Blend from this frame, never from the next blink. Local preview
+      // starts at the exact authored pose, including the first key.
+      this.#mouth?.restore();
+      idle.paused = true;
+      listening.reset().crossFadeFrom(idle, Math.min(0.1, this.clip.duration / 4));
+    } else {
+      this.stop();
+      listening.reset();
+    }
     this.#setPlaying(true);
-    this.mixer.clipAction(this.clip).reset().setLoop(LoopOnce, 1).play();
+    listening.setLoop(LoopOnce, 1).play();
   }
 
   stop() {
@@ -370,6 +431,9 @@ export class Performer {
         this.#setPlaying(false);
         this.#elapsed = 0;
       }
+    } else if (this.idle && delta > 0) {
+      this.mixer.clipAction(this.idle).play();
+      this.mixer.update(delta);
     }
     const vrm = this.vrm;
     if (!vrm) {

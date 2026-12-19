@@ -373,7 +373,7 @@ function Panel({ view }: { view: View }) {
     }
     if (preview && receiving) return;
     if (display) openChat();
-    else if (view.hasMotion) companion.stage?.actor.play();
+    else if (view.hasMotion) companion.stage?.actor.play({ fromRest: true });
     else if (view.canSmile) toggleSmile();
     else native.openControls(true);
   });
@@ -621,7 +621,7 @@ function Panel({ view }: { view: View }) {
           <div data-panel className="glass panel preview-panel" inert={receiving}>
             <div className="row">
               {view.hasMotion && (
-                <button onClick={() => companion.stage?.actor.play()}>
+                <button onClick={() => companion.stage?.actor.play({ fromRest: true })}>
                   <Play />
                   {view.motionPlaying ? '重播' : '倾听'}
                 </button>

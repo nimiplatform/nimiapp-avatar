@@ -11,6 +11,7 @@ function work({
   opening = [0, 0.4, 0],
   length = 3,
   normal = false,
+  idle,
 } = {}) {
   const accessors = [];
   const bufferViews = [];
@@ -47,6 +48,20 @@ function work({
     { mesh: 0, name: 'panel' },
     { mesh: 1, name: 'jawOpen' },
   ];
+  const loops = [];
+  if (idle) {
+    const {
+      name = 'Idle',
+      keys = [0, 0.2, -0.6, 0.2, 0.2, 0.2, 0, 0.2],
+      interpolation = 'LINEAR',
+    } = idle;
+    loops.push({
+      name,
+      samplers: [{ input: times, output: attribute('SCALAR', keys), interpolation }],
+      channels: [{ sampler: 0, target: { node: 0, path: 'weights' } }],
+    });
+    if (idle.duplicate) loops.push(loops[0]);
+  }
   const json = JSON.stringify({
     asset: { version: '2.0' },
     buffers: [{ byteLength: values.length * 4 }],
@@ -66,6 +81,7 @@ function work({
       ],
     })),
     animations: [
+      ...loops,
       {
         name: 'Listening',
         samplers: tracks.map((output) => ({ input: times, output })),
@@ -89,6 +105,90 @@ function work({
 const near = (value, expected) =>
   assert.ok(Math.abs(value - expected) < 1e-6, value + ' expected ' + expected);
 const vertex = (actor, index) => actor.root.children[index].getVertexPosition(0, new Vector3());
+
+test('a partial Idle loops, yields to listening and restarts from rest without claiming the mouth', async (t) => {
+  const actor = await loadWork(work({ idle: {} }));
+  t.after(() => actor.dispose());
+  const events = [];
+  actor.onMotionChange = (value) => events.push(value);
+  const check = (x1, x2, jaw1 = 0.2, jaw2 = 0.4) => {
+    const a = vertex(actor, 0);
+    const b = vertex(actor, 1);
+    near(a.x, x1);
+    near(b.x, x2);
+    near(a.y, 0.4 * jaw1);
+    near(b.y, 0.4 * jaw2);
+  };
+  actor.update(0.5);
+  check(-0.3, 0);
+  actor.update(0.5, 0.6);
+  check(0.1, 0, 0.6, 0.6);
+  actor.update(0.5);
+  check(0, 0);
+  actor.update(0.5, 1);
+  check(-0.3, 0, 1, 1);
+  assert.equal(actor.playing, false);
+  actor.play();
+  actor.update(0, 0.7);
+  check(-0.3, 0, 0.7, 0.7);
+  actor.update(0.05, 0);
+  check(-0.135, 0.005, 0, 0);
+  actor.update(0.45);
+  check(0.3, 0.1, 0.7, 0.45);
+  actor.update(1.01, 0.25);
+  check(0, 0, 0.25, 0.25);
+  assert.equal(actor.playing, false);
+  actor.update(0.2);
+  check(-0.12, 0);
+  actor.play();
+  actor.update(0.03, 0.9);
+  actor.stop();
+  check(0, 0);
+  assert.equal(actor.mixer.stats.actions.inUse, 0);
+  actor.update(0.5);
+  check(-0.3, 0);
+  actor.play({ fromRest: true });
+  actor.update(0.05);
+  check(0.03, 0.01, 0.25, 0.405);
+  actor.stop();
+  check(0, 0);
+  assert.deepEqual(events, [true, false, true, false, true, false]);
+});
+
+test('an unrelated, ambiguous or non-neutral clip leaves a valid Listening alone', async (t) => {
+  for (const idle of [
+    { name: 'Idle.001' },
+    { duplicate: true },
+    { interpolation: 'STEP' },
+    { keys: [0.1, 0.2, -0.6, 0.2, 0.2, 0.2, 0, 0.2] },
+    { keys: [0, 0.2, -0.6, 0.2, 0.2, 0.2, 0.1, 0.2] },
+    { keys: [0, 0.2, -0.6, 1, 0.2, 0.2, 0, 0.2] },
+  ]) {
+    const actor = await loadWork(work({ idle }));
+    t.after(() => actor.dispose());
+    actor.update(0.5);
+    near(vertex(actor, 0).x, 0);
+    near(vertex(actor, 0).y, 0.4 * 0.2);
+    actor.play();
+    actor.update(0.5);
+    near(vertex(actor, 0).x, 0.3);
+  }
+});
+
+test('a repeated mouth target cannot sneak a jaw motion into Idle', async (t) => {
+  const actor = await loadWork(work({ idle: {}, names: ['jawOpen', 'jawOpen'] }));
+  t.after(() => actor.dispose());
+  actor.update(0.5);
+  near(vertex(actor, 0).x, 0);
+  actor.play();
+  actor.update(0.5);
+  near(vertex(actor, 0).x, 0.3);
+});
+
+test('a corrupt Idle sample cannot affect the rendered stage', async () => {
+  const idle = { keys: [0, 0.2, Infinity, 0.2, 0.2, 0.2, 0, 0.2] };
+  await assert.rejects(loadWork(work({ idle })), /无效/);
+});
 
 test('voice controls independent jaw shapes in motion, in a pause, and while idle without changing other keys', async (t) => {
   const actor = await loadWork(work());
