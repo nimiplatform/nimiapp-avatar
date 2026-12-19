@@ -1401,6 +1401,172 @@ test('a failed private read keeps input closed until the author retries', async 
   assert.equal(r.state().chat.text, '晚安！');
 });
 
+for (const operation of ['open', 'listReferences']) {
+  test('a failed ' + operation + ' waits for explicit reconnect and rechecks the conversation once', async (t) => {
+    const r = receiverTest(t);
+    const { conversation, agents, storage } = r.client;
+    const target = operation === 'open' ? conversation : agents;
+    const retry = Promise.withResolvers();
+    const initial = target[operation];
+    const call = t.mock.method(target, operation, async () => {
+      throw Error('offline');
+    });
+    const subscribe = t.mock.method(conversation, 'subscribe');
+    const read = t.mock.method(storage, 'readJson');
+    const send = (conversation.send = t.mock.fn());
+    await turn();
+    r.companion.dismiss();
+    await r.poll();
+    assert.equal(r.state().chat.status, 'error');
+    assert.equal(r.state().chat.projection, undefined);
+    assert.equal(read.mock.callCount(), 0);
+    assert.equal(call.mock.callCount(), 1);
+    call.mock.mockImplementation(async (...args) => {
+      await retry.promise;
+      return initial(...args);
+    });
+    const attempts = [r.companion.refresh(), r.companion.refresh()];
+    await turn();
+    assert.equal(r.state().chat.status, 'loading');
+    retry.resolve();
+    await Promise.all(attempts);
+    await turn();
+    assert.equal(call.mock.callCount(), 2);
+    assert.equal(subscribe.mock.callCount(), 1);
+    assert.equal(read.mock.callCount(), 1);
+    assert.equal(r.state().chat.status, 'ready');
+    r.companion.chat.edit('可以继续写');
+    assert.equal(r.state().chat.text, '可以继续写');
+    assert.equal(send.mock.callCount(), 0);
+  });
+}
+
+test('reconnecting cannot adopt a different conversation or publish a retired reply', async (t) => {
+  const r = receiverTest(t);
+  const { conversation, storage } = r.client;
+  conversation.open = async () => ({ conversationAnchorId: 'elsewhere' });
+  const read = t.mock.method(storage, 'readJson');
+  await turn();
+  await assert.rejects(r.companion.refresh(), /会话已更换/);
+  assert.equal(r.state().chat.status, 'error');
+  const gate = Promise.withResolvers();
+  conversation.open = () => gate.promise;
+  const pending = r.companion.refresh();
+  await r.companion.stop();
+  gate.reject(Error('late error'));
+  await pending;
+  assert.equal(r.state().display, undefined);
+  assert.equal(r.state().chat.status, 'loading');
+  assert.equal(read.mock.callCount(), 0);
+});
+
+for (const switching of [false, true]) {
+  const label = switching ? 'a deliberate clear during handoff' : 'the latest edit before handoff';
+  test('a failed private write preserves ' + label + ' for retry', async (t) => {
+    const latest = switching ? '' : '下一句';
+    const r = receiverTest(t);
+    const { conversation, storage } = r.client;
+    const saved = { version: 1, draft: '原来', submission: null };
+    const failed = Promise.withResolvers();
+    const send = (conversation.send = t.mock.fn());
+    storage.readJson = async () => ({ value: structuredClone(saved) });
+    const write = (storage.writeJson = t.mock.fn(() => failed.promise));
+    await turn();
+    r.companion.chat.edit('输入中');
+    r.companion.chat.edit(latest);
+    if (!switching) {
+      failed.reject(Error('full'));
+      await turn();
+      assert.equal(r.state().chat.unsaved, true);
+    }
+    r.switch();
+    r.successor.resolve(r.next);
+    await r.poll();
+    if (switching) {
+      assert.equal(r.state().chat.status, 'loading');
+      failed.reject(Error('full'));
+      await turn();
+    }
+    assert.equal(r.state().chat.status, 'ready');
+    assert.equal(r.state().chat.text, latest);
+    assert.equal(r.state().chat.unsaved, true);
+    assert.equal(write.mock.callCount(), 1);
+    write.mock.mockImplementation(async (_, next) => Object.assign(saved, next));
+    await r.companion.refresh();
+    assert.equal(saved.draft, latest);
+    assert.equal(saved.submission, null);
+    assert.equal(r.state().chat.unsaved, false);
+    assert.equal(write.mock.callCount(), 2);
+    assert.equal(send.mock.callCount(), 0);
+  });
+}
+
+test('an unsaved draft waits for the private receipt and never replaces it', async (t) => {
+  const receipt = Promise.withResolvers();
+  const r = admissionTest(t, () => receipt.promise, '先发的');
+  const { storage } = r.client;
+  await turn();
+  const sending = r.companion.chat.send();
+  await turn();
+  const submission = r.state().chat.pending;
+  const write = storage.writeJson;
+  const read = storage.readJson;
+  storage.writeJson = async () => {
+    throw Error('full');
+  };
+  r.companion.chat.edit('下一句');
+  receipt.reject(Error('lost receipt'));
+  await assert.rejects(sending, /核对/);
+  await turn();
+  assert.equal(r.state().chat.unsaved, true);
+  storage.readJson = async () => {
+    throw Error('not ready');
+  };
+  r.switch();
+  r.successor.resolve(r.next);
+  await r.poll();
+  assert.equal(r.state().chat.status, 'loading');
+  assert.equal(r.state().chat.text, '');
+  storage.readJson = read;
+  storage.writeJson = write;
+  await r.companion.refresh();
+  assert.deepEqual(r.state().chat.pending, submission);
+  assert.equal(r.state().chat.text, '下一句');
+  assert.equal(r.state().chat.unsaved, true);
+  assert.equal(r.writes.length, 1);
+  await r.companion.refresh();
+  assert.deepEqual(r.writes[1].submission, submission);
+  assert.equal(r.writes[1].draft, '下一句');
+  assert.equal(r.submitted.length, 1);
+});
+
+test('an unsaved draft cannot cross a binding or outlive authorization', async (t) => {
+  const r = receiverTest(t);
+  const { agents, storage } = r.client;
+  const initial = agents.listReferences;
+  storage.writeJson = async () => {
+    throw Error('full');
+  };
+  await turn();
+  r.companion.chat.edit('不能串给别人');
+  await turn();
+  agents.listReferences = async () => [
+    { agentHandle: 'partner', agentBinding: 'agent_binding_' + 'z'.repeat(43) },
+  ];
+  r.switch();
+  r.successor.resolve(r.next);
+  await r.poll();
+  assert.equal(r.state().chat.status, 'ready');
+  assert.equal(r.state().chat.text, '');
+  r.lifetime.abort();
+  agents.listReferences = initial;
+  r.companion.connect({ signal: new AbortController().signal, client: r.client });
+  await turn();
+  assert.equal(r.state().chat.status, 'ready');
+  assert.equal(r.state().chat.text, '');
+  assert.equal(r.state().chat.unsaved, false);
+});
+
 test('revocation stops the draft queue without sending a second write', async (t) => {
   const r = slowDraft(t);
   await turn();
@@ -2678,6 +2844,76 @@ for (const [reasonCode, message] of [
   );
 }
 
+for (const verdict of ['accepted', 'unknown']) {
+  test('the input is free for the next sentence while admission is pending: ' + verdict, async (t) => {
+    const receipt = Promise.withResolvers();
+    const r = admissionTest(t, () => receipt.promise, '第一句');
+    await turn();
+    const chat = r.companion.chat;
+    const sending = chat.send();
+    assert.equal(r.state().chat.text, '');
+    await turn();
+    assert.equal(r.state().chat.sending, true);
+    assert.equal(r.state().chat.text, '');
+    assert.equal(r.state().chat.pending.text, '第一句');
+    assert.equal(r.writes.at(-1).draft, '');
+    chat.edit('第二句');
+    await chat.send();
+    assert.equal(r.submitted.length, 1);
+    const id = r.submitted[0].arguments[0].requestId;
+    assert.equal(r.writes.at(-1).submission.requestId, id);
+    assert.equal(r.writes.at(-1).draft, '第二句');
+    if (verdict === 'accepted') {
+      receipt.resolve({ turnId: 'accepted' });
+      await sending;
+    } else {
+      receipt.reject(Error('lost receipt'));
+      await assert.rejects(sending, /核对/);
+    }
+    assert.equal(r.state().chat.text, '第二句');
+    assert.equal(r.state().chat.sending, false);
+    r.switch();
+    r.successor.resolve(r.next);
+    await r.poll();
+    assert.equal(r.state().chat.text, '第二句');
+    assert.equal(r.state().chat.pending?.requestId, verdict === 'accepted' ? undefined : id);
+    assert.equal(r.submitted.length, 1);
+  });
+}
+
+for (const failure of ['hidden', 'save failed']) {
+  for (const next of ['', '下一句']) {
+    const action = next ? 'keeps the next draft' : 'restores the first draft';
+    test('a stopped send ' + action + ': ' + failure, async (t) => {
+      const gate = Promise.withResolvers();
+      const r = admissionTest(t, async () => assert.fail('no send'), '原问题');
+      await turn();
+      const chat = r.companion.chat;
+      const write = r.client.storage.writeJson;
+      r.client.storage.writeJson = async (path, value) => {
+        if (value.submission) await gate.promise;
+        return write(path, value);
+      };
+      const sending = chat.send();
+      await turn();
+      const whileSaving = r.state().chat.text;
+      if (next) chat.edit(next);
+      if (failure === 'hidden') {
+        r.companion.visible(false);
+        gate.resolve();
+      } else gate.reject(Error('full'));
+      await sending;
+      r.companion.visible(true);
+      assert.equal(whileSaving, '');
+      assert.equal(r.state().chat.text, next || '原问题');
+      assert.equal(r.state().chat.pending, null);
+      assert.equal(r.state().chat.unsaved, failure === 'save failed');
+      if (next) assert.match(r.state().chat.refusal, /原问题/);
+      assert.equal(r.submitted.length, 0);
+    });
+  }
+}
+
 test('a late known refusal never clobbers edits made during the original send', async (t) => {
   const gate = Promise.withResolvers();
   const r = admissionTest(t, () => gate.promise);
@@ -2693,6 +2929,14 @@ test('a late known refusal never clobbers edits made during the original send', 
   assert.equal(r.state().chat.text, '新修改');
   assert.equal(r.writes.at(-1).draft, '新修改');
   assert.equal(r.writes.at(-1).submission, null);
+  assert.match(r.state().chat.refusal, /原问题/);
+  chat.edit('新修改还在输入');
+  assert.match(r.state().chat.refusal, /原问题/);
+  r.switch();
+  r.successor.resolve(r.next);
+  await r.poll();
+  assert.equal(r.state().chat.refusal, undefined);
+  assert.equal(r.state().chat.text, '新修改还在输入');
 });
 
 test('a rejected recording keeps the current draft, restores the transcript and never sends it on recall', async (t) => {
@@ -2803,6 +3047,7 @@ for (const [label, error] of [
     const chat = r.companion.chat;
     chat.edit('仅此一次');
     await assert.rejects(chat.send(), /核对/);
+    assert.equal(r.state().chat.text, '');
     const id = r.submitted[0].arguments[0].requestId;
     first = false;
     await assert.rejects(chat.reconcile(false), /无法确认/);

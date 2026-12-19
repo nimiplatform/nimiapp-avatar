@@ -677,6 +677,15 @@ input[type='radio'] {
 .panel [role='alert'] {
   color: var(--warning);
 }
+.composer .not-sent {
+  display: block;
+  text-align: start;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 5lh;
+  overflow: auto;
+  user-select: text;
+}
 /* The tray also sets the full-body camera bounds. Size the call by the
    viewport instead of the latest text, and scroll only the reading area. */
 .call-view {

@@ -212,7 +212,7 @@ test('lost acknowledgement is checked by the original sender without sending aga
     },
   };
   let state;
-  const owner = { writes: new Map(), isCurrent: () => true };
+  const owner = { writes: new Map(), unsaved: new Map(), isCurrent: () => true };
   const openView = () =>
     new Conversation(
       client,

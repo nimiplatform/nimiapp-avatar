@@ -94,6 +94,26 @@ test('committed text survives a later turn interruption and remains readable', (
   );
 });
 
+test('an admitted message with no reply shows the failure live and after reopen', () => {
+  const live = advance(recover('active', [], user.turnId), '9', {
+    type: 'turn-failed',
+    reasonCode: 'AI_TEXT_OUTPUT_INCOMPLETE',
+    message: 'private provider details',
+  });
+  for (const view of [live, recover('failed', [])]) {
+    const compact = captionLines(view, false);
+    assert.deepEqual(compact.map((r) => r.role), ['user', 'outcome']);
+    assert.equal(compact[0].text, user.parts[0].text);
+    assert.equal(compact[1].text, '');
+    assert.equal(compact[1].label, '回复未完成');
+    assert.deepEqual(captionLines(view, true).slice(-2), compact);
+    assert.equal(latestReadableId(view), undefined);
+    const saved = advance(view, '10', { type: 'message-committed', message: prefix });
+    assert.deepEqual(captionLines(saved, false).map((r) => r.role), ['user', 'assistant']);
+    assert.equal(captionLines(saved, false)[1].label, '回复未完成');
+  }
+});
+
 test('failed, uncertain and live text are not presented as completed responses', () => {
   assert.equal(captionLines(recover('failed', [prefix]), false).at(-1).label, '回复未完成');
   assert.equal(captionLines(recover('active', [prefix]), false).at(-1).label, '部分回复');

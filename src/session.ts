@@ -122,6 +122,7 @@ export class Companion {
   #lastActivation?: string;
   #recheck?: { grant: Display; retries: number };
   #draftWrites = new Map<string, Promise<void>>();
+  #unsavedDrafts = new Map<string, string>();
   #quietWrites = new Map<string, Promise<void>>();
   #pause?: PauseReport;
   #lastVisibility?: Promise<void>;
@@ -158,6 +159,7 @@ export class Companion {
     this.#retryStops = undefined;
     this.#recheck = undefined;
     this.#draftWrites = new Map();
+    this.#unsavedDrafts.clear();
     this.#quietWrites = new Map();
     clearTimeout(this.#poller);
     this.#receiver = undefined;
@@ -416,7 +418,11 @@ export class Companion {
         (chat) => {
           if (!lease.signal.aborted) this.#set({ chat });
         },
-        { writes: this.#draftWrites, isCurrent: () => this.#scope === scope && !scope.signal.aborted },
+        {
+          writes: this.#draftWrites,
+          unsaved: this.#unsavedDrafts,
+          isCurrent: () => this.#scope === scope && !scope.signal.aborted,
+        },
       );
       this.input = new VoiceInput(
         createBrowserAppConversationHostPort().voiceInput,
@@ -890,6 +896,7 @@ export class Companion {
         ]);
     } finally {
       clearTimeout(timer);
+      this.#unsavedDrafts.clear();
       this.#scope = undefined;
     }
   }

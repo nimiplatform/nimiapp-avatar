@@ -57,6 +57,8 @@ function Panel({ view }: { view: View }) {
   const [awaitingHide, setAwaitingHide] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const messageBox = useRef<HTMLInputElement>(null);
+  const selection = useRef<[number, number, 'forward' | 'backward' | 'none'] | null>(null);
+  const spaceInComposer = useRef(false);
   const [whisper, setWhisper] = useState('');
   const previousReply = useRef<string | undefined>(undefined);
   useEffect(() => native.observeScreenMove(setCanMoveScreen), []);
@@ -105,7 +107,7 @@ function Panel({ view }: { view: View }) {
     confirm !== 'call' &&
     !upload &&
     !inFlight &&
-    !pending &&
+    (!pending || chat.sending) &&
     lines.length > 0;
 
   const active = Boolean(preview || display);
@@ -458,8 +460,11 @@ function Panel({ view }: { view: View }) {
             : '控制台',
     );
     const key = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
       if ([' ', 'Enter', 'ContextMenu'].includes(event.key) || (event.shiftKey && event.key === 'F10')) {
         event.preventDefault();
+        if (event.repeat) return;
+        spaceInComposer.current = false;
         if (event.key === 'Enter' || event.key === ' ') action('tap');
         else native.openControls(true);
       }
@@ -472,9 +477,14 @@ function Panel({ view }: { view: View }) {
     };
   }, [companion.stage, display?.displayId, view.hasMotion, view.canSmile, choosing]);
   useLayoutEffect(() => {
-    if (talk && !choosing && !inputDisabled && view.visible && document.hasFocus())
-      messageBox.current?.focus({ preventScroll: true });
-  }, [talk, chat.status, choosing, notice]);
+    selection.current = null;
+  }, [conversation, chat.text]);
+  useLayoutEffect(() => {
+    const box = messageBox.current;
+    if (!box || !talk || choosing || inputDisabled || !view.visible || !document.hasFocus()) return;
+    box.focus({ preventScroll: true });
+    if (selection.current) box.setSelectionRange(...selection.current);
+  }, [talk, inputDisabled, choosing, view.visible]);
   useLayoutEffect(() => {
     const stage = document.getElementById('stage')!;
     stage.dataset.mode = preview ? 'preview' : talk ? 'chat' : 'companion';
@@ -971,7 +981,7 @@ function Panel({ view }: { view: View }) {
                   </>
                 ) : (
                   <div hidden={notice}>
-                    {chat.refusal && <small role="alert">{chat.refusal}</small>}
+                    {chat.refusal && <small className="not-sent" role="alert">{chat.refusal}</small>}
                     <form
                       onSubmit={(event) => {
                         event.preventDefault();
@@ -979,14 +989,27 @@ function Panel({ view }: { view: View }) {
                       }}
                     >
                       <input
-                        placeholder={chat.status === 'loading' ? '正在恢复对话…' : '说点什么…'}
+                        placeholder={
+                          chat.status === 'loading' ? '正在恢复对话…' : chat.sending ? '可以接着写…' : '说点什么…'
+                        }
                         aria-label="消息"
                         ref={messageBox}
                         value={chat.text}
                         disabled={inputDisabled}
-                        readOnly={!!pending}
+                        onSelect={({ currentTarget: input }) => {
+                          selection.current = [
+                            input.selectionStart!,
+                            input.selectionEnd!,
+                            input.selectionDirection!,
+                          ];
+                        }}
                         onKeyDown={(event) => {
-                          if (event.key === 'Enter' && event.nativeEvent.isComposing)
+                          // A held activation key can follow focus from the character.
+                          if (event.key === ' ' && !event.repeat) spaceInComposer.current = true;
+                          if (
+                            (event.key === 'Enter' && (event.repeat || event.nativeEvent.isComposing)) ||
+                            (event.key === ' ' && event.repeat && !spaceInComposer.current)
+                          )
                             event.preventDefault();
                         }}
                         onChange={(event) => conversation?.edit(event.target.value)}
@@ -1014,10 +1037,11 @@ function Panel({ view }: { view: View }) {
                       </button>
                       <button
                         className="primary"
-                        aria-label="发送"
+                        aria-label={chat.sending ? '正在发送' : '发送'}
+                        aria-busy={chat.sending}
                         disabled={inputDisabled || !chat.text.trim() || chat.sending}
                       >
-                        <ArrowUp />
+                        {chat.sending ? <Ellipsis /> : <ArrowUp />}
                       </button>
                     </form>{' '}
                     {turn && (

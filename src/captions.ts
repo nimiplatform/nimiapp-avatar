@@ -60,11 +60,11 @@ export function captionLines(
     // and show the outcome separately, without fabricating a reply.
     if (
       item.role === 'user' &&
-      turn?.status === 'interrupted' &&
+      (turn?.status === 'interrupted' || turn?.status === 'failed') &&
       !(delta && turnId === turn.turnId) &&
       !messages.some((message) => message.turnId === turn.turnId && isReply(message))
     ) {
-      lines.push({ key: 'notice:' + item.messageId, role: 'outcome', text: '', label: '回复已中断' });
+      lines.push({ key: 'notice:' + item.messageId, role: 'outcome', text: '', label: partialLabel(turn, false) });
     }
   }
   if (delta) {
