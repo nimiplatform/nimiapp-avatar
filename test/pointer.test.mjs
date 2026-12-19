@@ -451,6 +451,28 @@ test('an absent, non-local, split or sweeping mouth does not move the close-up t
   }
 });
 
+test('a recall hit test before the first frame sees the resting silhouette', async (t) => {
+  const { Stage, tick } = await headlessStage(t);
+  const { actor, shapes } = layeredPortrait();
+  t.after(() => actor.dispose());
+  const stage = new Stage(actor);
+  // Sample one point covered only while the mouth moves across it. The
+  // renderer retains its last draw independently of the current pose.
+  stage.renderer.render = () => {
+    stage.renderer.alpha = shapes[0].morphTargetInfluences[1] > 0 ? 255 : 0;
+  };
+  stage.resize(410, 480);
+  stage.resume();
+  actor.play();
+  tick(performance.now() + 70);
+  assert.equal(stage.hit(205, 240), true);
+  stage.pause();
+  assert.equal(shapes[0].morphTargetInfluences[1], 0);
+  stage.resume();
+  assert.equal(stage.hit(205, 240), false);
+  stage.pause();
+});
+
 test('a same-size canvas crossing DPI boundaries keeps hit coordinates tied to the backing buffer', async (t) => {
   const { Stage, tick } = await headlessStage(t);
   const stage = new Stage({

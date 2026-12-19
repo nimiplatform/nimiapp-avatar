@@ -329,13 +329,20 @@ export class Stage {
     return this.#pixel[3] * alpha > 20;
   }
 
-  pause() {
+  #stop() {
     cancelAnimationFrame(this.#frame);
     this.actor.stop();
   }
 
+  pause() {
+    this.#stop();
+    // A native pointer probe can read the preserved buffer on recall
+    // before the next animation frame. Keep it in sync with the pose.
+    this.renderer.render(this.scene, this.camera);
+  }
+
   dispose() {
-    this.pause();
+    this.#stop();
     this.#observer.disconnect();
     this.actor.dispose();
     this.canvas.remove();
