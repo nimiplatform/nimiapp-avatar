@@ -187,8 +187,57 @@ function checkClip(clip: AnimationClip) {
   }
 }
 
-// Idle is optional. Only loop a neutral-to-neutral take on visible mesh
-// weights. In particular, a talking animation cannot own the resting jaw.
+// Some samplers stop one frame before the repeat. Use a shared closing
+// interval only if each weight can continue at its observed endpoint speeds.
+function closeIdle(clip: AnimationClip, open: AnimationClip['tracks']) {
+  if (!open.length) return true;
+  let dt = Infinity;
+  for (const { times } of open) {
+    if (times.at(-1) !== clip.duration) return false;
+    dt = Math.min(dt, times[1], clip.duration - times.at(-2)!);
+  }
+  if (dt > Math.fround(0.1) || dt > clip.duration / 4) return false;
+  const end = Math.fround(clip.duration + dt);
+  if (end <= clip.duration) return false;
+  for (const track of open) {
+    const { times, values } = track;
+    const stride = track.getValueSize();
+    const last = values.length - stride;
+    for (let i = 0; i < stride; i++) {
+      const speed = (values[i] - values[last + i]) / dt;
+      if (speed === 0) continue;
+      const first = (values[stride + i] - values[i]) / times[1];
+      const final = (values[last + i] - values[last + i - stride]) / (clip.duration - times.at(-2)!);
+      if (speed < Math.min(0, first, final) || speed > Math.max(0, first, final)) return false;
+    }
+  }
+  // The original accessors may be shared with Listening.
+  for (const track of open) {
+    const times = new Float32Array(track.times.length + 1);
+    const values = new Float32Array(track.values.length + track.getValueSize());
+    times.set(track.times);
+    times[track.times.length] = end;
+    values.set(track.values);
+    values.set(track.values.subarray(0, track.getValueSize()), track.values.length);
+    track.times = times;
+    track.values = values;
+  }
+  clip.duration = end;
+  return true;
+}
+
+function movesLayer(mesh: Mesh, channel: number) {
+  const { attributes, morphAttributes, index } = mesh.geometry;
+  const shape = morphAttributes.position?.[channel];
+  if (!shape || shape === attributes.position || shape.count !== attributes.position.count) return false;
+  for (let i = 0; i < (index?.count ?? shape.count); i++) {
+    const vertex = index ? index.getX(i) : i;
+    if (shape.getX(vertex) || shape.getY(vertex)) return true;
+  }
+  return false;
+}
+
+// Only loop visible mesh motion. A talking animation cannot own the resting jaw.
 function idleClip({ scene, animations, parser }: GLTF) {
   const clips = animations.filter((clip) => clip.name === 'Idle');
   if (clips.length !== 1) return;
@@ -200,11 +249,14 @@ function idleClip({ scene, animations, parser }: GLTF) {
     if (node instanceof Mesh) layers.set((node.name || node.uuid) + '.morphTargetInfluences', node);
   });
   let moving = false;
+  let fade = false;
+  const open: AnimationClip['tracks'] = [];
   for (const track of idle.tracks) {
     const mesh = layers.get(track.name);
     const rest = mesh?.morphTargetInfluences;
     if (
       !rest ||
+      !mesh.geometry.morphTargetsRelative ||
       rest.length !== track.getValueSize() ||
       track.getInterpolation() !== InterpolateLinear ||
       track.times[0] !== 0
@@ -213,16 +265,29 @@ function idleClip({ scene, animations, parser }: GLTF) {
     layers.delete(track.name);
     const index = parser.associations.get(mesh)?.meshes;
     const names: unknown = index == null ? undefined : parser.json.meshes[index].extras?.targetNames;
-    for (let i = 0; i < track.values.length; i++) {
-      const key = i % rest.length;
-      if (track.values[i] === Math.fround(rest[key])) continue;
-      const name = Array.isArray(names) ? names[key] : undefined;
-      if (i < rest.length || i >= track.values.length - rest.length || name === 'jawOpen' || name === 'mouthClose')
-        return;
-      moving = true;
+    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const visible = materials.some((m) => m.visible && (!m.transparent || m.opacity > 0));
+    const { values } = track;
+    const stride = rest.length;
+    let closed = true;
+    for (let i = 0; i < stride; i++) {
+      const name = Array.isArray(names) ? names[i] : undefined;
+      const speech = name === 'jawOpen' || name === 'mouthClose';
+      if (values[i] !== Math.fround(rest[i])) {
+        if (speech) return;
+        fade = true;
+      }
+      if (values[i] !== values[values.length - stride + i]) closed = false;
+      for (let j = i + stride; j < values.length; j += stride) {
+        if (values[j] === values[i]) continue;
+        if (speech) return;
+        if (!moving && visible) moving = movesLayer(mesh, i);
+        break;
+      }
     }
+    if (!closed) open.push(track);
   }
-  if (moving) return idle;
+  if (moving && closeIdle(idle, open)) return { clip: idle, fade };
 }
 
 export async function loadWork(work: Work) {
@@ -261,13 +326,15 @@ export async function loadWork(work: Work) {
     if (bounds.isEmpty() || !Number.isFinite(bounds.getSize(new Vector3()).length())) {
       throw new Error('作品没有可用的身体几何');
     }
+    const idle = vrm ? undefined : idleClip(loaded);
     return new Performer(
       loaded.scene,
       bounds,
       vrm,
       clip,
       vrm ? undefined : glbMouth(loaded),
-      vrm ? undefined : idleClip(loaded),
+      idle?.clip,
+      idle?.fade,
     );
   } catch (error) {
     VRMUtils.deepDispose(loaded.scene);
@@ -296,6 +363,7 @@ export class Performer {
   readonly vrm?: VRM;
   readonly clip?: AnimationClip;
   readonly idle?: AnimationClip;
+  readonly #fadeIdle: boolean;
   readonly mixer: AnimationMixer;
   readonly notices: string[] = [];
   readonly mouthNotice?: string;
@@ -319,6 +387,7 @@ export class Performer {
     clip?: AnimationClip,
     mouth?: ReturnType<typeof glbMouth>,
     idle?: AnimationClip,
+    fadeIdle = false,
   ) {
     this.#mouth = mouth;
     this.root = root;
@@ -326,6 +395,7 @@ export class Performer {
     this.vrm = vrm;
     this.clip = clip;
     this.idle = idle;
+    this.#fadeIdle = fadeIdle;
     this.mixer = new AnimationMixer(root);
     root.traverse((node) => {
       if (node instanceof SkinnedMesh) node.frustumCulled = false;
@@ -395,6 +465,10 @@ export class Performer {
       // starts at the exact authored pose, including the first key.
       this.#mouth?.restore();
       idle.paused = true;
+      idle.setEffectiveWeight(idle.getEffectiveWeight());
+      // Three stores fade times as Float32. Rebase a long-running clock
+      // after freezing the pose, without rewinding either action's phase.
+      this.mixer.time = 0;
       listening.reset().crossFadeFrom(idle, Math.min(0.1, this.clip.duration / 4));
     } else {
       this.stop();
@@ -432,7 +506,14 @@ export class Performer {
         this.#elapsed = 0;
       }
     } else if (this.idle && delta > 0) {
-      this.mixer.clipAction(this.idle).play();
+      const idle = this.mixer.clipAction(this.idle);
+      if (!idle.isRunning()) {
+        idle.reset().setEffectiveWeight(1).play();
+        if (this.#fadeIdle) {
+          this.mixer.time = 0;
+          idle.fadeIn(Math.min(0.1, this.idle.duration / 4));
+        }
+      }
       this.mixer.update(delta);
     }
     const vrm = this.vrm;

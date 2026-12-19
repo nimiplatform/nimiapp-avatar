@@ -11,6 +11,8 @@ function work({
   opening = [0, 0.4, 0],
   length = 3,
   normal = false,
+  still = false,
+  hidden = false,
   idle,
 } = {}) {
   const accessors = [];
@@ -31,9 +33,10 @@ function work({
     );
   }
   const base = attribute('VEC3', [0, 0, 0, 1, 0, 0, 0, 1, 0], { min: [0, 0, 0], max: [1, 1, 0] });
-  const shift = attribute('VEC3', [0.5, 0, 0, 0.5, 0, 0, 0.5, 0, 0], {
-    min: [0.5, 0, 0],
-    max: [0.5, 0, 0],
+  const dx = still ? 0 : 0.5;
+  const shift = attribute('VEC3', [dx, 0, 0, dx, 0, 0, dx, 0, 0], {
+    min: [dx, 0, 0],
+    max: [dx, 0, 0],
   });
   const lip = attribute('VEC3', [...opening, 0, 0, 0, 0, 0, 0].slice(0, length * 3), {
     min: [0, 0, 0],
@@ -50,15 +53,15 @@ function work({
   ];
   const loops = [];
   if (idle) {
-    const {
-      name = 'Idle',
-      keys = [0, 0.2, -0.6, 0.2, 0.2, 0.2, 0, 0.2],
-      interpolation = 'LINEAR',
-    } = idle;
+    const layers = idle.other ? [idle, idle.other] : [idle];
     loops.push({
-      name,
-      samplers: [{ input: times, output: attribute('SCALAR', keys), interpolation }],
-      channels: [{ sampler: 0, target: { node: 0, path: 'weights' } }],
+      name: idle.name ?? 'Idle',
+      samplers: layers.map(({ grid, keys = [0, 0.2, -0.6, 0.2, 0.2, 0.2, 0, 0.2], interpolation }) => ({
+        input: grid ? attribute('SCALAR', grid, { min: [0], max: [grid.at(-1)] }) : times,
+        output: attribute('SCALAR', keys),
+        interpolation,
+      })),
+      channels: layers.map((_, node) => ({ sampler: node, target: { node, path: 'weights' } })),
     });
     if (idle.duplicate) loops.push(loops[0]);
   }
@@ -70,12 +73,16 @@ function work({
     scene: 0,
     scenes: [{ nodes: [0, 1] }],
     nodes,
+    materials: hidden
+      ? [{ alphaMode: 'BLEND', pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 0] } }]
+      : undefined,
     meshes: nodes.map((_, i) => ({
       weights: [0, i === 0 ? 0.2 : 0.4],
       extras: { targetNames: i === 0 ? names : ['move', second] },
       primitives: [
         {
           attributes: { POSITION: base },
+          material: hidden && !i ? 0 : undefined,
           targets: [{ POSITION: shift }, { [normal ? 'NORMAL' : 'POSITION']: lip }],
         },
       ],
@@ -155,7 +162,102 @@ test('a partial Idle loops, yields to listening and restarts from rest without c
   assert.deepEqual(events, [true, false, true, false, true, false]);
 });
 
-test('an unrelated, ambiguous or non-neutral clip leaves a valid Listening alone', async (t) => {
+const withRestJaw = (samples, jaw = 0.2) => samples.flatMap((v) => [v, jaw]);
+
+test('a closed non-rest loop fades in once and gives up its actual weight on early listening', async (t) => {
+  const actor = await loadWork(work({ idle: { keys: withRestJaw([0.25, 0.75, -0.125, 0.25]) } }));
+  t.after(() => actor.dispose());
+  assert.equal(actor.idle.duration, 1.5);
+  actor.update(0.016, 0.74);
+  const partial = 0.5 * 0.266 * 0.16;
+  near(vertex(actor, 0).x, partial);
+  actor.play();
+  actor.update(0, 0.74);
+  near(vertex(actor, 0).x, partial);
+  near(vertex(actor, 0).y, 0.74 * 0.4);
+  actor.update(0.05, 0);
+  near(vertex(actor, 0).x, (partial + 0.03) / 2);
+  near(vertex(actor, 0).y, 0);
+  actor.stop();
+  near(vertex(actor, 0).x, 0);
+  actor.update(0.1);
+  near(vertex(actor, 0).x, 0.175);
+  actor.update(1.4);
+  near(vertex(actor, 0).x, 0.125);
+  actor.play({ fromRest: true });
+  actor.update(0.05);
+  near(vertex(actor, 0).x, 0.03);
+});
+
+test('a neutral idle still fades to listening on time after a day on the desktop', async (t) => {
+  const actor = await loadWork(work({ idle: {} }));
+  t.after(() => actor.dispose());
+  actor.update(86400.3);
+  const current = vertex(actor, 0).x;
+  actor.play();
+  actor.update(0.05);
+  near(vertex(actor, 0).x, (current + 0.03) / 2);
+});
+
+test('a day of idle playback cannot round the next short fade to an earlier frame', async (t) => {
+  const actor = await loadWork(work({ idle: { keys: withRestJaw([0.25, 0.75, -0.125, 0.25]) } }));
+  t.after(() => actor.dispose());
+  actor.update(86400.128);
+  const current = vertex(actor, 0).x;
+  actor.play();
+  actor.update(0);
+  near(vertex(actor, 0).x, current);
+  actor.update(0.05);
+  near(vertex(actor, 0).x, (current + 0.03) / 2);
+  actor.stop();
+  actor.update(86400.128);
+  actor.stop();
+  actor.update(0.016);
+  near(vertex(actor, 0).x, 0.5 * 0.266 * 0.16);
+});
+
+test('a missing repeat sample is shared by all open layers and leaves Listening and the source intact', async (t) => {
+  const idle = {
+    grid: [0, 1 / 16, 5 / 16, 6 / 16],
+    keys: withRestJaw([0.25, 0.5, -0.125, 0.125]),
+    other: {
+      grid: [0, 1 / 32, 4 / 16, 6 / 16],
+      keys: withRestJaw([0.25, 0.5, -0.25, 0.125], 0.4),
+    },
+  };
+  const file = work({ idle });
+  const unchanged = file.body.slice(0);
+  const actor = await loadWork(file);
+  t.after(() => actor.dispose());
+  assert.equal(actor.idle.duration, 13 / 32);
+  for (const [dt, x] of [[6 / 16, 0.0625], [1 / 64, 0.09375], [1 / 64, 0.125]]) {
+    actor.update(dt);
+    for (const index of [0, 1]) near(vertex(actor, index).x, x);
+  }
+  actor.play();
+  actor.update(0.5);
+  near(vertex(actor, 0).x, 0.3);
+  near(vertex(actor, 1).x, 0.1);
+  assert.deepEqual(file.body, unchanged);
+});
+
+test('only open tracks determine the seam and a short closed track holds its final pose', async (t) => {
+  const idle = {
+    grid: [0, 1 / 16, 5 / 16, 6 / 16],
+    keys: withRestJaw([0.25, 0.5, -0.125, 0.125]),
+    other: { grid: [0, 0.01, 0.24, 0.25], keys: withRestJaw([0.5, 1, 0, 0.5], 0.4) },
+  };
+  const actor = await loadWork(work({ idle }));
+  t.after(() => actor.dispose());
+  assert.equal(actor.idle.duration, 7 / 16);
+  actor.update(13 / 32);
+  near(vertex(actor, 0).x, 0.09375);
+  near(vertex(actor, 1).x, 0.25);
+});
+
+test('an unrelated, ambiguous or unclosable clip leaves a valid Listening alone', async (t) => {
+  const grid = [0, 1 / 16, 5 / 16, 6 / 16];
+  const keys = withRestJaw([0.25, 0.5, -0.125, 0.125]);
   for (const idle of [
     { name: 'Idle.001' },
     { duplicate: true },
@@ -163,9 +265,18 @@ test('an unrelated, ambiguous or non-neutral clip leaves a valid Listening alone
     { keys: [0.1, 0.2, -0.6, 0.2, 0.2, 0.2, 0, 0.2] },
     { keys: [0, 0.2, -0.6, 0.2, 0.2, 0.2, 0.1, 0.2] },
     { keys: [0, 0.2, -0.6, 1, 0.2, 0.2, 0, 0.2] },
+    { keys: withRestJaw([1, 1, 1, 1]) },
+    { keys: withRestJaw([0.25, 0.5, 0, 0.25], 0.8) },
+    { grid, keys: withRestJaw([0, -1, 0, -0.1]) },
+    { grid, keys: withRestJaw([0, 0.1, -0.5, -0.4]) },
+    { grid: [0, 0.15, 0.45, 0.6], keys },
+    { grid: [0, 0.07, 0.13, 0.2], keys },
+    { grid, keys, other: { grid: [0, 0.1, 0.3, 0.5], keys: withRestJaw([0, 1, 1, 0], 0.4) } },
+    { grid, keys, other: { grid: [0, 1 / 64, 5 / 16, 6 / 16], keys: withRestJaw([0, 1, -1, -0.1], 0.4) } },
   ]) {
     const actor = await loadWork(work({ idle }));
     t.after(() => actor.dispose());
+    assert.equal(actor.idle, undefined);
     actor.update(0.5);
     near(vertex(actor, 0).x, 0);
     near(vertex(actor, 0).y, 0.4 * 0.2);
@@ -183,6 +294,17 @@ test('a repeated mouth target cannot sneak a jaw motion into Idle', async (t) =>
   actor.play();
   actor.update(0.5);
   near(vertex(actor, 0).x, 0.3);
+});
+
+test('a changing weight on a transparent or unmoving shape is insufficient for Idle', async (t) => {
+  for (const options of [{ hidden: true }, { still: true }]) {
+    const actor = await loadWork(work({ idle: {}, ...options }));
+    t.after(() => actor.dispose());
+    assert.equal(actor.idle, undefined);
+    actor.play();
+    actor.update(0.5);
+    near(vertex(actor, 1).y, 0.4 * 0.45);
+  }
 });
 
 test('a corrupt Idle sample cannot affect the rendered stage', async () => {
