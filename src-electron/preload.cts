@@ -5,9 +5,10 @@ import { installNimiElectronRuntimeBridge } from '@nimiplatform/kit/shell/electr
 installNimiElectronRuntimeBridge({ contextBridge, ipcRenderer });
 type Cursor = { x: number; y: number };
 contextBridge.exposeInMainWorld('avatarWindow', {
-  control: (action: string, pointerId?: number, dx?: number, dy?: number) => {
-    if (action === 'move') ipcRenderer.send('avatar:panel', action, pointerId, dx, dy);
-    else if (action === 'grab' || action === 'drop') ipcRenderer.send('avatar:panel', action, pointerId);
+  control: (action: string, id?: number, dx?: number, dy?: number) => {
+    if (action === 'move') ipcRenderer.send('avatar:panel', action, id, dx, dy);
+    else if (action === 'grab' || action === 'drop' || action === 'recall')
+      ipcRenderer.send('avatar:panel', action, id);
     else ipcRenderer.send('avatar:panel', action);
   },
   observePointer: (onChange: (cursor: Cursor | undefined, sampledAt: number) => void) => {
@@ -45,9 +46,13 @@ contextBridge.exposeInMainWorld('avatarWindow', {
     ipcRenderer.send('avatar:panel', 'screen-move-available');
     return () => ipcRenderer.removeListener('avatar:can-move-screen', listener);
   },
-  observe: (onChange: (visible: boolean, cursor?: Cursor) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, visible: boolean, cursor?: Cursor) =>
-      onChange(visible, cursor);
+  observe: (onChange: (visible: boolean, cursor: Cursor | undefined, hideRevision: number) => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      visible: boolean,
+      cursor: Cursor | undefined,
+      hideRevision: number,
+    ) => onChange(visible, cursor, hideRevision);
     ipcRenderer.on('avatar:visibility', listener);
     return () => ipcRenderer.removeListener('avatar:visibility', listener);
   },

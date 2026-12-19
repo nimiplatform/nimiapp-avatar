@@ -10,6 +10,7 @@ const electron =
   encodeURIComponent(`
   import {EventEmitter} from 'node:events';
   export const ipcMain=new EventEmitter(),screen=new EventEmitter(),powerMonitor=new EventEmitter();
+  powerMonitor.getSystemIdleState=()=>'active';
   export class BrowserWindow {}
 `);
 const { ipcMain, screen, powerMonitor } = await import(electron);
@@ -31,9 +32,10 @@ function windowTest(t, areas) {
   const pointers = [];
   const availability = [];
   const positions = [];
+  let hideRevision = 0;
   const cursor = { x: 180, y: 144 };
   const panel = Object.assign(new EventEmitter(), {
-    webContents: {
+    webContents: Object.assign(new EventEmitter(), {
       mainFrame: {},
       getURL: () => 'app',
       getZoomFactor: () => 1.25,
@@ -47,10 +49,11 @@ function windowTest(t, areas) {
           return;
         }
         const [value, position] = args;
+        if (channel === 'avatar:visibility') hideRevision = args[2];
         messages.push(value);
         positions.push(position);
       },
-    },
+    }),
     isDestroyed: () => false,
     isVisible: () => visible,
     isMinimized: () => minimized,
@@ -95,8 +98,10 @@ function windowTest(t, areas) {
         y + height / 2 < a.y + a.height,
     ) ?? areas[0];
   const sender = panel.webContents;
-  const send = (action, change, ...args) =>
+  const send = (action, change, ...args) => {
+    if (action === 'recall' && !args.length) args.push(hideRevision);
     ipcMain.emit('avatar:panel', { sender, senderFrame: sender.mainFrame, ...change }, action, ...args);
+  };
   attachPanel(panel, (url) => url === 'app');
   t.after(() => panel.emit('closed'));
   return {
@@ -106,6 +111,7 @@ function windowTest(t, areas) {
     availability,
     cursor,
     positions,
+    hideRevision: () => hideRevision,
     bounds: () => rect,
     ignored: () => ignored,
     messages,
@@ -209,6 +215,47 @@ test('the idle window only hides when unfocused, without a drag or its controls'
   panel.showInactive();
   assert.equal(messages.at(-1), true);
 });
+
+test('reloading a hidden panel reports its current hide revision to the new renderer', (t) => {
+  const { panel, messages, hideRevision, send } = windowTest(t, [primary]);
+  panel.hide();
+  const latest = hideRevision();
+  messages.length = 0;
+  panel.webContents.emit('did-finish-load');
+  assert.deepEqual(messages, [false]);
+  assert.equal(hideRevision(), latest);
+  send('recall');
+  assert.equal(messages.at(-1), true);
+});
+
+test('starting while the device is locked does not acknowledge a visible window', (t) => {
+  t.mock.method(powerMonitor, 'getSystemIdleState', () => 'locked');
+  const { panel, messages, send } = windowTest(t, [primary]);
+  panel.showInactive();
+  send('recall');
+  assert.equal(messages.at(-1), false);
+  powerMonitor.emit('unlock-screen');
+  assert.equal(messages.at(-1), true);
+});
+
+for (const reason of ['hide', 'minimize', 'lock-screen', 'suspend']) {
+  test('a native recall queued before ' + reason + ' cannot reveal the window', (t) => {
+    const { panel, send, hideRevision, messages } = windowTest(t, [primary]);
+    const device = reason === 'lock-screen' || reason === 'suspend';
+    if (device) panel.hide();
+    const queued = hideRevision();
+    if (device) {
+      powerMonitor.emit(reason);
+      powerMonitor.emit(reason === 'lock-screen' ? 'unlock-screen' : 'resume');
+    } else panel[reason]();
+    send('recall', {}, queued);
+    assert.equal(messages.at(-1), false);
+    assert.equal(panel.isVisible() && !panel.isMinimized(), false);
+    assert.notEqual(queued, hideRevision());
+    send('recall');
+    assert.equal(messages.at(-1), true);
+  });
+}
 
 test('wake and unlock are independent and neither restores a user-hidden window', (t) => {
   const { send, panel, ignored, messages } = windowTest(t, [primary]);

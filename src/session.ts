@@ -127,7 +127,7 @@ export class Companion {
   #pause?: PauseReport;
   #lastVisibility?: Promise<void>;
   #visibilityEpoch = 0;
-  #hiddenAt = 0;
+  #hideRevision = 0;
   #awaitingRecall = false;
   #stopped = false;
   #connectionIssue = '';
@@ -237,11 +237,12 @@ export class Companion {
       !this.#stopped &&
       !this.#view.opening &&
       !reporting &&
+      !this.#pause &&
       epoch === this.#visibilityEpoch
     ) {
       if (result.recall && !this.#awaitingRecall) {
         this.#awaitingRecall = true;
-        window.avatarWindow.control('recall');
+        window.avatarWindow.control('recall', this.#hideRevision);
       } else if (!result.recall && outstanding) {
         // Runtime expired or cancelled the request before the window replied.
         this.#awaitingRecall = false;
@@ -261,6 +262,7 @@ export class Companion {
       const recovering = this.#recheck;
       const target = current?.displayId ?? recovering?.grant.displayId;
       const epoch = this.#visibilityEpoch;
+      const hideRevision = this.#hideRevision;
       const next = await this.#readDisplay(client, target);
       if (
         !this.#owns(scope) ||
@@ -275,7 +277,7 @@ export class Companion {
         next.state === 'prepare' ||
         (next.state === 'active' && !current && (!recovering || sameGrant(next, recovering.grant)))
       )
-        await this.#admit(next, scope, client, epoch);
+        await this.#admit(next, scope, client, epoch, hideRevision);
       else if (current && sameGrant(next, current)) {
         if (epoch === this.#visibilityEpoch) this.#speech(next, client);
         if (this.#pause && !this.#lastVisibility) {
@@ -337,7 +339,7 @@ export class Companion {
     }
   }
 
-  async #admit(request: Display, scope: NimiAppScope, client: Receiver, epoch: number) {
+  async #admit(request: Display, scope: NimiAppScope, client: Receiver, epoch: number, hideRevision: number) {
     const { displayId } = request;
     if (request.state === 'prepare' && this.#lastActivation === displayId) return;
     const old = this.#view.display?.displayId ?? this.#recheck?.grant.displayId;
@@ -443,11 +445,11 @@ export class Companion {
       // during loading or release wins. Retiring the old grant changes
       // the visibility epoch even when the user did not hide the panel.
       const recall = restoring
-        ? next.recall && epoch === this.#visibilityEpoch
-        : this.#view.visible || this.#hiddenAt <= epoch;
+        ? next.recall && !this.#pause && epoch === this.#visibilityEpoch
+        : hideRevision === this.#hideRevision;
       if (recall) {
         this.#awaitingRecall = restoring || !this.#view.visible;
-        window.avatarWindow.control('recall');
+        window.avatarWindow.control('recall', hideRevision);
       }
       if (this.#view.visible) this.#watchAppearance();
       // The next poll reconciles any outstanding pause on the restored
@@ -716,18 +718,18 @@ export class Companion {
     }
   }
 
-  visible = (visible: boolean) => {
+  visible = (visible: boolean, _cursor: unknown, hideRevision: number) => {
     if (this.#stopped) return;
+    const hiddenAgain = !visible && hideRevision !== this.#hideRevision;
+    this.#hideRevision = hideRevision;
     const recall = this.#awaitingRecall;
     this.#awaitingRecall = false;
+    if (!this.#view.display && (hiddenAgain || visible !== this.#view.visible)) this.#visibilityEpoch++;
     if (visible === this.#view.visible) {
-      // showInactive may report an unchanged native state, including
-      // "still hidden" while the device is locked. Do not restart media.
-      if (recall) void this.#visibility().catch(this.report);
+      // A lock while already hidden must still clear an outstanding recall.
+      if (recall || hiddenAgain) void this.#visibility().catch(this.report);
       return;
     }
-    if (!visible) this.#hiddenAt = ++this.#visibilityEpoch;
-    else if (!this.#view.display) this.#visibilityEpoch++;
     this.#set({ visible });
     if (!visible) {
       this.stage?.pause();

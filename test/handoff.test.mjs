@@ -249,7 +249,7 @@ for (const moment of ['poll', 'load', 'activate', 'release']) {
     assert.equal(gated, moment !== 'load');
     if (moment !== 'poll') assert.equal(r.state().opening, 'handoff');
     const actions = r.actions.length;
-    r.companion.visible(false);
+    r.companion.visible(false, undefined, 1);
     await turn();
     gate.resolve(r.next);
     await turn();
@@ -258,10 +258,92 @@ for (const moment of ['poll', 'load', 'activate', 'release']) {
     assert.equal(r.state().visible, false);
     assert.equal(r.actions.slice(actions).some(({ action }) => action === 'recall'), false);
     assert.deepEqual(r.actions.at(-1), { action: 'hidden', displayId: 'd2' });
-    r.companion.visible(true);
+    r.companion.visible(true, undefined, 1);
     await turn();
     assert.equal(r.next.resume.mock.callCount(), 1);
     assert.deepEqual(r.actions.at(-1), { action: 'visible', displayId: 'd2' });
+  });
+}
+
+test('a pause while already hidden supersedes an in-flight handoff', async (t) => {
+  const r = receiverTest(t);
+  await turn();
+  r.companion.visible(false, undefined, 1);
+  await turn();
+  r.switch();
+  await r.poll();
+  assert.equal(r.state().opening, 'handoff');
+  const offset = r.actions.length;
+  r.companion.visible(false, undefined, 2);
+  r.companion.visible(false, undefined, 2);
+  r.successor.resolve(r.next);
+  await turn();
+  assert.equal(r.actions.slice(offset).some(({ action }) => action === 'recall'), false);
+  assert.deepEqual(r.actions.at(-1), { action: 'hidden', displayId: 'd2' });
+});
+
+test('a device pause during a hidden poll clears the old recall but allows a later one', async (t) => {
+  const r = receiverTest(t);
+  await turn();
+  r.companion.visible(false, undefined, 1);
+  await turn();
+  const gate = Promise.withResolvers();
+  let wanted = true;
+  const receive = r.client.embodiment.receive;
+  r.client.embodiment.receive = async (input) => {
+    const result = await receive(input);
+    if (input.action === 'hidden') wanted = false;
+    if (input.action !== 'poll') return result;
+    const recall = wanted;
+    await gate.promise;
+    return { ...result, recall };
+  };
+  const offset = r.actions.length;
+  await r.poll();
+  r.companion.visible(false, undefined, 2);
+  r.companion.visible(false, undefined, 2);
+  gate.resolve();
+  await turn();
+  await r.poll();
+  assert.deepEqual(r.actions.slice(offset).map((a) => a.action), ['poll', 'hidden', 'poll']);
+  assert.equal(r.first.resume.mock.callCount(), 0);
+  wanted = true;
+  const recall = t.mock.method(window.avatarWindow, 'control');
+  await r.poll();
+  assert.deepEqual(recall.mock.calls[0].arguments, ['recall', 2]);
+  assert.equal(r.actions.at(-1).action, 'recall');
+  r.companion.visible(true, undefined, 2);
+  await turn();
+  assert.equal(r.actions.at(-1).action, 'visible');
+});
+
+for (const recovering of [false, true]) {
+  test('an unacknowledged hide supersedes recall on ' + (recovering ? 'recovery' : 'retry'), async (t) => {
+    const r = receiverTest(t);
+    await turn();
+    let attempts = 0;
+    let outage = recovering;
+    const receive = r.client.embodiment.receive;
+    r.client.embodiment.receive = async (input) => {
+      if (input.action === 'hidden' && ++attempts === 1) throw temporaryError();
+      if (input.action === 'poll' && outage) {
+        outage = false;
+        throw temporaryError();
+      }
+      return { ...(await receive(input)), recall: input.action === 'poll' && attempts === 1 };
+    };
+    const offset = r.actions.length;
+    r.companion.visible(false, undefined, 1);
+    await turn();
+    if (recovering) {
+      await r.poll();
+      await r.poll();
+    }
+    await r.poll();
+    await r.poll();
+    assert.equal(attempts, 2);
+    assert.equal(r.actions.slice(offset).some(({ action }) => action === 'recall'), false);
+    assert.equal(r.state().visible, false);
   });
 }
 
@@ -269,18 +351,20 @@ test('a new display requested after hiding can recall, but needs the native visi
   const r = receiverTest(t);
   await turn();
   await r.companion.mute(true);
-  r.companion.visible(false);
+  r.companion.visible(false, undefined, 1);
   await turn();
+  const recall = t.mock.method(window.avatarWindow, 'control');
   r.switch();
   r.successor.resolve(r.next);
   await r.poll();
+  assert.deepEqual(recall.mock.calls[0].arguments, ['recall', 1]);
   assert.equal(r.actions.at(-1).action, 'recall');
   assert.equal(r.state().visible, false);
-  r.companion.visible(false);
+  r.companion.visible(false, undefined, 1);
   await turn();
   assert.deepEqual(r.actions.at(-1), { action: 'hidden', displayId: 'd2' });
   assert.equal(r.next.resume.mock.callCount(), 0);
-  r.companion.visible(true);
+  r.companion.visible(true, undefined, 1);
   await turn();
   assert.deepEqual(r.actions.at(-1), { action: 'muted', displayId: 'd2' });
 });

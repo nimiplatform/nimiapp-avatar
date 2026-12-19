@@ -10,7 +10,6 @@ declare global {
           | 'pass'
           | 'hide'
           | 'hide-idle'
-          | 'recall'
           | 'pin'
           | 'unpin'
           | 'larger'
@@ -19,6 +18,7 @@ declare global {
           | 'quit'
           | 'quit-ready',
       ): void;
+      control(action: 'recall', hideRevision: number): void;
       control(action: 'grab' | 'drop', pointerId: number): void;
       control(action: 'move', pointerId: number, dx: number, dy: number): void;
       observePointer(
@@ -29,7 +29,9 @@ declare global {
       observeControlAction(listener: (generation: string, action: ControlAction) => void): () => void;
       observeMenu(listener: (action: 'controls' | 'center' | 'quit') => void): () => void;
       observeScreenMove(listener: (available: boolean) => void): () => void;
-      observe(listener: (visible: boolean, cursor?: { x: number; y: number }) => void): () => void;
+      observe(
+        listener: (visible: boolean, cursor: { x: number; y: number } | undefined, hideRevision: number) => void,
+      ): () => void;
     };
   }
 }

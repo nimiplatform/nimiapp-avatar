@@ -9,7 +9,8 @@ export function attachPanel(
   let scale: WindowScale = 1;
   let dragging: { pointerId: number; origin: Electron.Rectangle } | undefined;
   let suspended = false;
-  let locked = false;
+  let locked = powerMonitor.getSystemIdleState(1) === 'locked';
+  let hideRevision = 0;
   const visible = () => !suspended && !locked && panel.isVisible() && !panel.isMinimized();
   let ignored = false;
   function interactive(enabled: boolean) {
@@ -54,12 +55,16 @@ export function attachPanel(
       dragging = undefined;
       interactive(true);
     }
-    panel.webContents.send('avatar:visibility', showing, showing ? localCursor() : undefined);
+    panel.webContents.send('avatar:visibility', showing, showing ? localCursor() : undefined, hideRevision);
+  }
+  function blockRecall() {
+    hideRevision++;
+    publish();
   }
   // Screen lock and system sleep can overlap and end in either order.
   const lock = () => {
     locked = true;
-    publish();
+    blockRecall();
   };
   const unlock = () => {
     locked = false;
@@ -67,7 +72,7 @@ export function attachPanel(
   };
   const suspend = () => {
     suspended = true;
-    publish();
+    blockRecall();
   };
   const resume = () => {
     suspended = false;
@@ -150,7 +155,7 @@ export function attachPanel(
   const command = (
     event: Electron.IpcMainEvent,
     action: unknown,
-    pointerId?: unknown,
+    id?: unknown,
     dx?: unknown,
     dy?: unknown,
   ) => {
@@ -176,7 +181,8 @@ export function attachPanel(
         panel.hide();
         break;
       case 'recall':
-        if (suspended || locked) {
+        // The hide can reach the native window before its renderer sees it.
+        if (id !== hideRevision || suspended || locked) {
           publish();
           return;
         }
@@ -203,6 +209,7 @@ export function attachPanel(
         fit();
         break;
       case 'grab': {
+        const pointerId = id;
         if (
           dragging ||
           ignored ||
@@ -216,10 +223,10 @@ export function attachPanel(
         break;
       }
       case 'move':
-        move(pointerId, dx, dy);
+        move(id, dx, dy);
         break;
       case 'drop':
-        if (dragging?.pointerId === pointerId) end();
+        if (dragging?.pointerId === id) end();
         break;
       case 'quit':
         panel.close();
@@ -230,9 +237,10 @@ export function attachPanel(
     }
   };
   ipcMain.on('avatar:panel', command);
-  panel.on('hide', publish);
+  panel.webContents.on('did-finish-load', publish);
+  panel.on('hide', blockRecall);
   panel.on('show', publish);
-  panel.on('minimize', publish);
+  panel.on('minimize', blockRecall);
   panel.on('restore', publish);
   panel.on('blur', end);
   panel.on('moved', refreshPointer);
