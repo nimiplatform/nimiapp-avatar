@@ -245,6 +245,7 @@ export class Performer {
   onMotionChange?: (playing: boolean) => void;
   readonly root: Group;
   readonly bounds: Box3;
+  portraitBounds?: Box3;
   readonly vrm?: VRM;
   readonly clip?: AnimationClip;
   readonly mixer: AnimationMixer;

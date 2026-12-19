@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { PNG } from 'pngjs';
-import { BufferGeometry, Float32BufferAttribute, Mesh, Quaternion, Vector3 } from 'three';
+import { Box3, BufferGeometry, Float32BufferAttribute, Mesh, Quaternion, Vector3 } from 'three';
 import { VRMExpression, VRMExpressionMorphTargetBind } from '@pixiv/three-vrm';
 import { prepareBlinkFace } from '../src/speech-face.ts';
 import { loadWork } from '../src/work.ts';
@@ -30,6 +30,61 @@ test('app-drawn character has deforming eyes, mouth and a listening posture', ()
   actor.update(2);
   assert.deepEqual(events, [true, false, true, false]);
   actor.dispose();
+});
+
+test('the built-in body keeps speech separate from eye closure and the listening gesture', () => {
+  const actor = createCat();
+  try {
+    const eyes = ['leftEye', 'rightEye'].map((name) => actor.root.getObjectByName(name));
+    const mouth = actor.root.getObjectByName('mouth');
+    const size = (node) => new Box3().setFromObject(node, true).getSize(new Vector3());
+    const open = eyes.map((eye) => size(eye).y);
+    actor.play();
+    actor.update(0);
+    assert.equal(actor.playing, true);
+    actor.update(0.63, 0.75);
+    const speaking = size(mouth).y;
+    assert.ok(mouth.visible && speaking > 0);
+    actor.setEmotion('happy');
+    actor.update(0.5, 0);
+    assert.equal(mouth.visible, false);
+    eyes.forEach((eye, i) => assert.ok(size(eye).y < open[i] / 2));
+    actor.update(0.2, 0.24);
+    assert.ok(mouth.visible && size(mouth).y > 0 && size(mouth).y < speaking);
+    actor.stop();
+    assert.equal(mouth.visible, false);
+    assert.equal(actor.playing, false);
+    actor.setEmotion('');
+    actor.update(0.5);
+    eyes.forEach((eye, i) => assert.ok(size(eye).y > 0.9 * open[i]));
+    let blinked = false;
+    for (let i = 0; i < 120; i++) {
+      actor.update(1 / 24);
+      if (eyes.every((eye, j) => size(eye).y < open[j] / 2)) blinked = true;
+    }
+    assert.ok(blinked);
+  } finally {
+    actor.dispose();
+  }
+});
+
+test('the cat stays in frame with both ears, eyes and mouth in close-up while listening', () => {
+  const actor = createCat();
+  try {
+    const features = ['leftEar', 'rightEar', 'leftEye', 'rightEye', 'mouth'].map((name) =>
+      actor.root.getObjectByName(name),
+    );
+    const box = new Box3();
+    for (let i = 0; i < 72; i++) {
+      if (i % 24 === 0) actor.play();
+      actor.update(1 / 12, i % 2);
+      assert.ok(actor.bounds.containsBox(box.setFromObject(actor.root, true)));
+      for (const feature of features)
+        assert.ok(actor.portraitBounds.containsBox(box.setFromObject(feature, true)));
+    }
+  } finally {
+    actor.dispose();
+  }
 });
 
 test('rejects damaged files and absent dependencies', async () => {

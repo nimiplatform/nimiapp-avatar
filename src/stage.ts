@@ -157,15 +157,16 @@ export class Stage {
     if (!w || !h) return;
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.setSize(w, h, false);
-    const bounds = this.#portrait ? this.actor.bounds : this.#fullBounds;
+    const portrait = this.actor.portraitBounds;
+    const bounds = this.#portrait ? (portrait ?? this.actor.bounds) : this.#fullBounds;
     const size = bounds.getSize(new Vector3());
     const center = bounds.getCenter(new Vector3());
     let radius = Math.max(size.y, (size.x * h) / w) * 0.54;
-    if (this.#portrait) {
+    if (this.#portrait && !portrait) {
       radius *= 0.38;
       center.x = this.#restX;
       center.y = this.actor.bounds.max.y - radius * 0.8;
-    } else {
+    } else if (!this.#portrait) {
       // Spend spare width on centring the resting body, never by reducing
       // the scale or the margin needed by a wider motion.
       const spare = Math.max(0, (size.y * w) / h - size.x) / 2;

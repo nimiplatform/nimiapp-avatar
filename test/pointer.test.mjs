@@ -192,6 +192,33 @@ async function headlessStage(t) {
   return { Stage, tick: (time) => tick(time) };
 }
 
+test('an authored portrait frames both eyes at the face centre, independent of tail and body size', async (t) => {
+  const { Stage } = await headlessStage(t);
+  const portraitBounds = new Box3(new Vector3(-1, -0.6, -1), new Vector3(0.4, 0.9, 1));
+  const stage = new Stage({
+    root: new Group(),
+    bounds: new Box3(new Vector3(-1.3, -2.1, -1), new Vector3(2.1, 1.2, 1)),
+    portraitBounds,
+  });
+  Object.assign(stage.canvas, { classList: { toggle() {} }, style: {} });
+  for (const [w, h] of [[410, 680], [410, 480], [500, 340]]) {
+    Object.assign(stage.canvas, { clientWidth: w, clientHeight: h });
+    const camera = stage.camera;
+    stage.portrait(false);
+    const full = [camera.top, ...camera.position.toArray()];
+    stage.portrait(true);
+    camera.updateMatrixWorld();
+    assert.ok(camera.top < full[0]);
+    assert.ok(portraitBounds.getCenter(new Vector3()).project(camera).setZ(0).length() < 1e-6);
+    for (const corner of [portraitBounds.min, portraitBounds.max]) {
+      const pos = corner.clone().project(camera);
+      assert.ok(Math.max(Math.abs(pos.x), Math.abs(pos.y)) < 1);
+    }
+    stage.portrait(false);
+    assert.deepEqual([camera.top, ...camera.position.toArray()], full);
+  }
+});
+
 test('a folded sleeve cannot pull the body off center or scale it down', async (t) => {
   const { Stage } = await headlessStage(t);
   const root = new Group();
