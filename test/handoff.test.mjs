@@ -1324,6 +1324,83 @@ test('a quick recall waits only for the original binding before loading the draf
   assert.equal(r.state().chat.pending, null);
 });
 
+for (const pending of [false, true]) {
+  test('a quick recall protects the unread draft' + (pending ? ' and receipt' : ''), async (t) => {
+    const r = receiverTest(t);
+    await turn();
+    const submission = pending
+      ? { requestId: 'original', conversationAnchorId: 'home', text: '已经发送', artifactIds: [] }
+      : null;
+    const saved = { version: 1, draft: '上次的草稿', submission };
+    const gate = Promise.withResolvers();
+    r.client.storage.readJson = () => gate.promise;
+    const write = (r.client.storage.writeJson = t.mock.fn());
+    const send = (r.client.conversation.send = t.mock.fn());
+    r.switch();
+    r.successor.resolve(r.next);
+    await r.poll();
+    const { chat, opening, display } = r.state();
+    assert.equal(display.displayId, 'd2');
+    assert.equal(opening, undefined);
+    assert.ok(chat.projection);
+    r.companion.chat.edit('未恢复时的输入');
+    gate.resolve({ value: saved });
+    await turn();
+    assert.equal(chat.status, 'loading');
+    assert.equal(r.state().chat.status, 'ready');
+    assert.equal(r.state().chat.text, saved.draft);
+    assert.deepEqual(r.state().chat.pending, submission);
+    assert.equal(write.mock.callCount(), 0);
+    assert.equal(send.mock.callCount(), 0);
+  });
+}
+
+test('a restored draft waits for its public snapshot and stays editable after a write failure', async (t) => {
+  const r = receiverTest(t);
+  const { conversation, storage } = r.client;
+  const snapshot = conversation.snapshot;
+  const gate = Promise.withResolvers();
+  conversation.snapshot = () => gate.promise;
+  storage.readJson = async () => ({ value: { version: 1, draft: '你好', submission: null } });
+  storage.writeJson = async () => {
+    throw Error('disk full');
+  };
+  await turn();
+  const { chat } = r.state();
+  gate.resolve(await snapshot());
+  await turn();
+  assert.equal(chat.status, 'loading');
+  assert.equal(chat.text, '你好');
+  assert.equal(r.state().chat.status, 'ready');
+  r.companion.chat.edit('你好，');
+  await turn();
+  assert.equal(r.state().chat.unsaved, true);
+  assert.equal(r.state().chat.status, 'ready');
+  r.companion.chat.edit('你好，今天');
+  assert.equal(r.state().chat.text, '你好，今天');
+});
+
+test('a failed private read keeps input closed until the author retries', async (t) => {
+  const r = receiverTest(t);
+  const read = t.mock.fn(async () => {
+    throw Error('local storage unavailable');
+  });
+  r.client.storage.readJson = read;
+  await turn();
+  const chat = r.companion.chat;
+  assert.equal(r.state().chat.unsaved, true);
+  assert.equal(r.state().chat.status, 'loading');
+  await assert.rejects(chat.send('新问题'), /尚未准备/);
+  assert.equal(read.mock.callCount(), 1);
+  read.mock.mockImplementation(() => ({ value: { version: 1, draft: '晚安', submission: null } }));
+  await chat.refresh();
+  assert.equal(r.state().chat.status, 'ready');
+  assert.equal(r.state().chat.text, '晚安');
+  assert.equal(r.state().chat.unsaved, false);
+  chat.edit('晚安！');
+  assert.equal(r.state().chat.text, '晚安！');
+});
+
 test('revocation stops the draft queue without sending a second write', async (t) => {
   const r = slowDraft(t);
   await turn();

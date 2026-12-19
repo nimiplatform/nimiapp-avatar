@@ -778,7 +778,9 @@ function Panel({ view }: { view: View }) {
                   </div>
                 )}
                 {chat.unsaved && (
-                  <button onClick={() => run(companion.refresh())}>尚未保存草稿，点击重试</button>
+                  <button onClick={() => run(companion.refresh())}>
+                    {chat.status === 'loading' ? '草稿没能打开，点击重试' : '尚未保存草稿，点击重试'}
+                  </button>
                 )}
                 {chat.status === 'error' && (
                   <button onClick={() => run(companion.refresh())}>对话已中断，点击重新连接</button>

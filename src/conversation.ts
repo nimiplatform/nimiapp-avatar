@@ -36,6 +36,7 @@ export class Conversation {
   #binding?: string;
   #preparing?: Promise<void>;
   #observed: Chat['status'] = 'loading';
+  #draftReady = false;
   #draft = { current: '', revision: 0 };
   #change = () => {};
   #persistence?: ReturnType<typeof createAgentComposerPersistence>;
@@ -61,9 +62,11 @@ export class Conversation {
     this.#notify = notify;
   }
 
-  #patch(value: Partial<Chat>) {
+  #patch(value: Partial<Omit<Chat, 'status'>>) {
     if (this.#closed) return;
-    this.#state = { ...this.#state, ...value };
+    // Messages can arrive before the private draft and its pending receipt.
+    const status = this.#observed === 'ready' && !this.#draftReady ? 'loading' : this.#observed;
+    this.#state = { ...this.#state, ...value, status };
     this.#notify(this.#state);
   }
 
@@ -80,8 +83,7 @@ export class Conversation {
       onProjection: (projection) => this.#patch({ projection }),
       onStatus: (status) => {
         this.#observed = status;
-        if (status === 'ready' && !this.#persistence) return;
-        this.#patch(status === 'error' ? { status, projection: undefined } : { status });
+        this.#patch(status === 'error' ? { projection: undefined } : {});
       },
     });
     // Resolve only the private draft key for the already validated receiver.
@@ -108,10 +110,12 @@ export class Conversation {
         };
       },
       onRestored: () => this.#patch({ text: this.#draft.current }),
-      onState: (status) => this.#patch({ saving: status === 'saving', unsaved: status === 'unsaved' }),
+      onState: (status) => {
+        if (status === 'saved') this.#draftReady = true;
+        this.#patch({ saving: status === 'saving', unsaved: status === 'unsaved' });
+      },
       onSubmission: (pending) => this.#patch({ pending }),
     });
-    if (this.#observed === 'ready') this.#patch({ status: 'ready' });
     await this.#persistence.ready;
   }
 
@@ -122,7 +126,7 @@ export class Conversation {
   }
 
   edit(text: string) {
-    if (this.#closed) return;
+    if (this.#closed || !this.#draftReady) return;
     this.#setDraft(text);
     this.#change();
   }
