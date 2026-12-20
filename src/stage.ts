@@ -174,29 +174,43 @@ function framePortrait(center: Vector3, portraitSize: Vector3, motion: Box3, lay
   }
   // Two distinct features on the same row can occupy the middle half
   // of a portrait. Extend the search only for a layer enclosing both
-  // features and the mouth. Long hair and large scenery can pass behind.
+  // features and the mouth.
   const paired = left.max.x < right.min.x && left.max.y > right.min.y && left.min.y < right.max.y;
   const scale = paired ? Math.max(1, (2 * (right.max.x - left.min.x)) / portraitSize.x) : 1;
+  const eyeTop = Math.max(left.max.y, right.max.y);
   const outline = new Box3();
+  const crowns: Box3[] = [];
   for (const layer of layers) {
     const enclosing =
-      scale > 1 &&
+      paired &&
       layer.min.x <= left.min.x &&
       layer.max.x >= right.max.x &&
       layer.min.y <= motion.min.y &&
-      layer.max.y >= Math.max(left.max.y, right.max.y);
+      layer.max.y >= eyeTop;
     const extent = enclosing ? portraitSize.y * scale : portraitSize.y;
+    if (layer.max.x - layer.min.x > extent) continue;
     if (
       layer.max.y > center.y &&
       layer.min.y >= center.y - extent / 2 &&
       layer.min.y < frame.max.y &&
       layer.min.x < motion.max.x &&
       layer.max.x > motion.min.x &&
-      layer.max.x - layer.min.x <= extent &&
       layer.max.y - layer.min.y <= extent
     )
       outline.union(layer);
+    // Long hair can share one sheet with the crown. Its lower edge is
+    // not evidence of the head size. Exclude distant and wide scenery.
+    else if (enclosing && layer.max.y - eyeTop <= extent / 2)
+      crowns.push(layer);
   }
+  // Reserve the lower third for the chin and controls.
+  const floor = (top: number) => motion.min.y - (top - motion.min.y) / 2;
+  // Use the actual, padded top of the existing shot. A strand extending
+  // down a shoulder must not zoom out a face that already fits.
+  const top = Math.max(frame.max.y, outline.max.y);
+  const height = outline.isEmpty() ? portraitSize.y : top - floor(top);
+  const ceiling = top + (framing - 1) * height / 2;
+  for (const crown of crowns) if (crown.max.y > ceiling) outline.union(crown);
   if (outline.isEmpty()) return frame;
 
   // Include the edge fade when fitting the animated silhouette.
@@ -206,8 +220,7 @@ function framePortrait(center: Vector3, portraitSize: Vector3, motion: Box3, lay
   frame.min.x = x - half / clear;
   frame.max.x = x + half / clear;
   frame.max.y = Math.max(frame.max.y, outline.max.y);
-  // Keep the lower third available for the chin and controls.
-  frame.min.y = motion.min.y - (frame.max.y - motion.min.y) / 2;
+  frame.min.y = floor(frame.max.y);
   return frame;
 }
 

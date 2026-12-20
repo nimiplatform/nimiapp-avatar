@@ -431,7 +431,7 @@ test('a moving outline stays clear of the portrait edges as chat opens above the
   }
 });
 
-function smallSmile(t, mirror, scale, second = 'visible') {
+function smallSmile(t, mirror, scale, second = 'visible', floor = -0.62) {
   const { actor, shapes } = layeredPortrait({ mirror, scale });
   t.after(() => actor.dispose());
   function layer(name, x1, y1, x2, y2, lift = 0) {
@@ -445,7 +445,7 @@ function smallSmile(t, mirror, scale, second = 'visible') {
     actor.clip.tracks.push(new NumberKeyframeTrack(name + '.morphTargetInfluences', [0, 0.5, 1], [0, 1, 0]));
     return mesh;
   }
-  const head = layer('a', 0.5, -0.62, 2.53, 1.12, 0.08);
+  const head = layer('a', 0.5, floor, 2.53, 1.12, 0.08);
   layer('b', 1.12, 0.08, 1.48, 0.3);
   if (second !== 'missing') {
     const above = second === 'staggered';
@@ -455,7 +455,7 @@ function smallSmile(t, mirror, scale, second = 'visible') {
   layer('d', 1.28, 0.37, 3.38, 1.51); // offset ornament
   layer('e', -4, -5, 4, 3); // backdrop
   actor.root.updateMatrixWorld();
-  return { actor, head, shapes };
+  return { actor, head, shapes, layer };
 }
 
 test('a small smile keeps the moving head and both sides in frame through chat and DPI changes', async (t) => {
@@ -496,6 +496,46 @@ test('a small smile keeps the moving head and both sides in frame through chat a
       }
     }
   }
+});
+
+test('extending the same crown below the shoulders does not crop it or shrink the face', async (t) => {
+  const { Stage } = await headlessStage(t);
+  for (const mirror of [1, -1]) {
+    const frames = [];
+    for (const floor of [-0.62, -1.86, -3.5]) {
+      const { actor, head } = smallSmile(t, mirror, 1, 'visible', floor);
+      const view = new Stage(actor);
+      Object.assign(view.canvas, { clientWidth: 410, clientHeight: 664, style: {}, classList: { toggle() {} } });
+      view.portrait(true);
+      actor.play();
+      actor.update(0.5);
+      const camera = view.camera;
+      camera.updateMatrixWorld();
+      const crown = new Box3().setFromObject(head, true).max.project(camera);
+      assert.ok(crown.y < 1 && crown.y > 0.7);
+      frames.push([camera.top, camera.right, camera.position.x, camera.position.y]);
+    }
+    assert.deepEqual(frames[1], frames[0]);
+    assert.deepEqual(frames[2], frames[0]);
+  }
+});
+
+test('a long sheet inside the existing headroom and a distant backdrop keep the same shot', async (t) => {
+  const { Stage } = await headlessStage(t);
+  const { actor, layer } = smallSmile(t, 1, 1);
+  function shot() {
+    actor.root.updateMatrixWorld();
+    const stage = new Stage(actor);
+    Object.assign(stage.canvas, { clientWidth: 410, clientHeight: 495, style: {}, classList: { toggle() {} } });
+    stage.portrait(true);
+    const { camera } = stage;
+    return [camera.top, camera.right, camera.position.x, camera.position.y];
+  }
+  const before = shot();
+  layer('trailing', 0.4, -3.2, 2.71, 1.19, 0.05);
+  assert.deepEqual(shot(), before);
+  layer('distant', 0.4, -3.2, 2.71, 4.1, 0.02);
+  assert.deepEqual(shot(), before);
 });
 
 test('one upper detail, unrelated heights or a hidden feature do not enlarge the portrait', async (t) => {
